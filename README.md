@@ -662,14 +662,11 @@ Issues and pull requests are welcome. Useful things to know before you start:
 
 ## License
 
-**MIT** for this repository's own code.
+**MIT** for this repository's own code — see [`LICENSE`](LICENSE).
 
-Bundled or fetched third-party components keep their own licenses:
-
-- [YaoFANGUK/video-subtitle-extractor](https://github.com/YaoFANGUK/video-subtitle-extractor) —
-  Apache-2.0
-- VideoSubFinder — see its own terms
-- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv5 — Apache-2.0
+Components that are fetched at setup time or installed at runtime keep their own licenses. The
+breakdown — including why the bundled GPL-licensed frame-detection binary does not make this
+repository GPL — is in [`THIRD-PARTY.md`](THIRD-PARTY.md).
 
 ---
 

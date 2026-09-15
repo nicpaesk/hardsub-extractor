@@ -624,13 +624,11 @@ OCR 读的是**已经被渲染出来的东西**。当渲染本身就是模糊的
 
 ## 许可
 
-本仓库自身的代码采用 **MIT** 许可。
+本仓库自身的代码采用 **MIT** 许可 —— 见 [`LICENSE`](LICENSE)。
 
-被打包或下载的第三方组件保留各自许可：
-
-- [YaoFANGUK/video-subtitle-extractor](https://github.com/YaoFANGUK/video-subtitle-extractor) —— Apache-2.0
-- VideoSubFinder —— 见其自身条款
-- [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) PP-OCRv5 —— Apache-2.0
+在安装时下载、以及运行时安装并驱动的第三方组件，保留各自的许可。
+完整说明（包括「为什么其中那个 GPL 的字幕帧检测二进制不会让本仓库变成 GPL」）在
+[`THIRD-PARTY.md`](THIRD-PARTY.md)。
 
 ---
 

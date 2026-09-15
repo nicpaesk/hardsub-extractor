@@ -277,6 +277,9 @@ hardsub-extractor/
   AGENTS.md              ← 本文件（唯一权威手册）
   CLAUDE.md              → 指回本文件
   README.md / README.zh-CN.md
+  LICENSE                本仓库自身代码：MIT
+  THIRD-PARTY.md         第三方组件许可说明（引擎层、PaddleOCR、VideoSubFinder…）
+  examples/              一次真实运行的产物：同一段 17 秒的前后对照 + 校对包
   docs/
     CLI.md               命令接口的权威定义
     PITFALLS.md          踩坑详解

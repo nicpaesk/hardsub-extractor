@@ -19,24 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-party notice
-------------------
-
-This project does not vendor any third-party code. At setup time it downloads
-and applies a one-line compatibility patch to:
-
-  video-subtitle-extractor — https://github.com/YaoFANGUK/video-subtitle-extractor
-  Licensed under the Apache License 2.0.
-
-It also installs and uses at runtime:
-
-  PaddlePaddle / PaddleOCR (PP-OCRv5) — Apache License 2.0
-  VideoSubFinder                       — GNU GPL (invoked as a separate
-                                         executable, not linked)
-  ffmpeg (via imageio-ffmpeg)          — LGPL / GPL depending on build
-
-Please review those licenses before redistributing binaries or using this
-project commercially.
