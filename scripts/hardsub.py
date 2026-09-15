@@ -1,0 +1,488 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""hardsub 命令行入口。
+
+命令一览见 docs/CLI.md。这个文件只做参数解析与输出编排，
+真正的逻辑都在 hardsublib/ 里。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from hardsublib import extract as extract_mod  # noqa: E402
+from hardsublib import review as review_mod  # noqa: E402
+from hardsublib import srtkit, engine, video  # noqa: E402
+from hardsublib.paths import (  # noqa: E402
+    DEFAULT_WORKDIR,
+    PathPolicyError,
+    check_workdir,
+    describe_layout,
+    ensure_dirs,
+    engine_dir,
+    venv_python,
+)
+
+REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROMPTS_DIR = REPO_ROOT / "prompts"
+
+
+def _workdir(args) -> Path:
+    raw = getattr(args, "workdir", None) or os.environ.get("HARDSUB_WORKDIR") or DEFAULT_WORKDIR
+    return check_workdir(raw)
+
+
+def _log(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def _require_ready(workdir: Path) -> bool:
+    if not engine.is_ready(workdir):
+        _log("工作区尚未初始化。请先运行：hardsub setup")
+        _log(describe_layout(workdir))
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# setup
+# --------------------------------------------------------------------------- #
+
+def cmd_setup(args) -> int:
+    workdir = _workdir(args)
+    _log(f"工作目录：{workdir}")
+    ensure_dirs(workdir)
+
+    if not args.skip_deps:
+        py, ver = (args.python, None) if args.python else engine.find_python()
+        if py is None:
+            _log("找不到可用的 Python 3.12+。已尝试：")
+            for t in ver.split("; "):
+                _log(f"  - {t}")
+            _log("")
+            _log("请安装 Python 3.12 或更高版本，然后用 --python 指定，例如：")
+            _log('  hardsub setup --python "C:\\Python312\\python.exe"')
+            return 2
+        ok, ver = engine._run_python_version(py)
+        _log(f"使用 Python：{py}（{ver}）")
+        if not ok:
+            _log(f"这个解释器不可用或版本低于 3.12：{py} → {ver}")
+            _log('请用 --python 指定，例如 --python "C:\\Python312\\python.exe"')
+            return 2
+
+    if args.force or not (engine_dir(workdir) / "backend" / "main.py").exists():
+        _log("[1/4] 获取 OCR 引擎…")
+        got, failed = engine.fetch_manifest(workdir, ref=args.engine_version, log=_log)
+        if failed > 8:
+            _log(f"  文件下载失败较多（{failed} 个），改用 git clone 兜底…")
+            if not engine.git_clone(workdir, ref=args.engine_version, log=_log):
+                _log("git clone 也失败了。请检查网络后重试。")
+                return 3
+        _log(f"  完成：成功 {got} 个，失败 {failed} 个")
+    else:
+        _log("[1/4] 引擎已存在，跳过下载（--force 可重下）")
+
+    _log("[2/4] 修补引擎代码…")
+    engine.patch_main(workdir, log=_log)
+
+    _log("[3/4] 准备 Python 环境…")
+    py = venv_python(workdir)
+    if args.skip_deps:
+        _log("  --skip-deps：跳过依赖安装")
+    else:
+        if not py.exists():
+            pycmd, pyver = (args.python, None) if args.python else engine.find_python()
+            if pycmd is None:
+                _log("找不到可用的 Python 3.12+：")
+                for t in pyver.split("; "):
+                    _log(f"  - {t}")
+                return 4
+            created = engine.create_venv(pycmd, workdir, log=_log)
+            if not created:
+                return 4
+            py = created
+        else:
+            _log(f"  复用已有虚拟环境：{py}")
+        if not engine.install_deps(py, workdir, pip_index=args.pip_index, log=_log):
+            return 5
+
+    _log("[4/4] 写入配置并自检…")
+    engine.write_config(workdir, language=args.lang, mode=args.mode, log=_log)
+    if not py.exists():
+        _log("  虚拟环境不存在，跳过自检。请重跑 `hardsub setup`（不要加 --skip-deps）。")
+        return 0
+    if not engine.smoke_test(workdir, log=_log):
+        return 6
+
+    _log("")
+    _log("初始化完成。")
+    _log(describe_layout(workdir))
+    _log("")
+    _log("下一步：")
+    _log(f'  hardsub probe  "<video>"')
+    _log(f'  hardsub extract "<video>" --auto-area')
+    _log(f'  hardsub review --video "<video>" --srt "<video>.srt"')
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# probe / area
+# --------------------------------------------------------------------------- #
+
+def cmd_probe(args) -> int:
+    rc = 0
+    for v in args.videos:
+        try:
+            info = video.probe(v)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[错误] {v}: {exc}")
+            rc = 1
+            continue
+        _log(video.format_report(info))
+        if not _ascii_ok(v):
+            _log("注意        : 路径含非 ASCII 字符或空格，extract 时会自动复制到 ASCII 工作区")
+        _log("")
+    return rc
+
+
+def _ascii_ok(p: str) -> bool:
+    a = os.path.abspath(p)
+    try:
+        a.encode("ascii")
+        return " " not in a
+    except UnicodeEncodeError:
+        return False
+
+
+def cmd_area(args) -> int:
+    from hardsublib import area as area_mod
+
+    workdir = _workdir(args)
+    if not _require_ready(workdir):
+        return 1
+    r = area_mod.measure(
+        workdir, args.video, samples=args.samples, save_frames=args.save_frames, timeout=args.timeout
+    )
+    _log(area_mod.format_result(r))
+    if args.json:
+        import json
+
+        Path(args.json).write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
+        _log(f"\n已写入 {args.json}")
+    return 0 if r.get("ok") else 1
+
+
+# --------------------------------------------------------------------------- #
+# extract
+# --------------------------------------------------------------------------- #
+
+def cmd_extract(args) -> int:
+    workdir = _workdir(args)
+    if not _require_ready(workdir):
+        return 1
+    ensure_dirs(workdir)
+
+    area = extract_mod.parse_area(args.area) if args.area else None
+    frac = extract_mod.parse_area(args.area_frac) if args.area_frac else None
+    if area and frac:
+        _log("--area 与 --area-frac 只能用一个")
+        return 2
+
+    rc = 0
+    results = []
+    for v in args.videos:
+        a = area
+        if frac:
+            info = video.probe(v)
+            w, h = info.size
+            if not w or not h:
+                _log(f"[错误] 读不到 {v} 的分辨率")
+                rc = 1
+                continue
+            a = extract_mod.area_from_frac(args.area_frac, w, h)
+        r = extract_mod.extract_one(
+            workdir, v, area=a, out_dir=args.out, language=args.lang, mode=args.mode,
+            timeout=args.timeout, force=args.force, auto_area=args.auto_area,
+            samples=args.samples, log=_log,
+        )
+        results.append(r)
+        if not r.get("ok"):
+            rc = 1
+            _log(f"[失败] {r.get('name')}: {r.get('error')}")
+            if r.get("log"):
+                _log("--- 引擎日志尾部 ---")
+                _log(r["log"][-1500:])
+        _log("")
+
+    ok = [r for r in results if r.get("ok")]
+    _log(f"完成 {len(ok)}/{len(results)}")
+    for r in results:
+        if r.get("ok"):
+            _log(f"  {r['name']}: {r.get('srt')}")
+    if ok:
+        _log("")
+        _log("下一步（可选但强烈建议）：准备 AI 校对材料")
+        _log(f'  hardsub review --video "{args.videos[0]}" --srt "{ok[0].get("srt")}"')
+    return rc
+
+
+# --------------------------------------------------------------------------- #
+# review / split / lint
+# --------------------------------------------------------------------------- #
+
+def cmd_review(args) -> int:
+    workdir = _workdir(args)
+    ensure_dirs(workdir)
+    y_range = None
+    if args.y:
+        parts = args.y.replace(",", " ").split()
+        if len(parts) == 2:
+            y_range = (int(parts[0]), int(parts[1]))
+    r = review_mod.build(
+        workdir, args.video, args.srt, out_dir=args.out, at=args.at,
+        per_sheet=args.per_sheet, width=args.width, sheet_width=args.sheet_width,
+        pad=args.pad, prompts_dir=PROMPTS_DIR, y_range=y_range, log=_log,
+    )
+    if not r.get("ok"):
+        _log(f"[失败] {r.get('error')}")
+        return 1
+    _log("")
+    _log("校对包已生成：")
+    _log(f"  目录      : {r['root']}")
+    _log(f"  条目数    : {r['entries']}")
+    _log(f"  画面帧    : {r['frames']} 个 -> {os.path.join(r['root'], 'frames')}")
+    _log(f"  总览图    : {len(r['sheets'])} 张 -> {os.path.join(r['root'], 'sheets')}")
+    _log(f"  对照表    : {r['tsv']}")
+    _log(f"  提示词    : {r['prompt']}")
+    _log(f"  校对后输出: {r['out_srt']}")
+    _log("")
+    _log("把 PROMPT.md 的内容交给 AI（推荐 DeepSeek 4.1 Flash），或让 AI 自己读这个目录。")
+    return 0
+
+
+def cmd_split(args) -> int:
+    out = args.out or os.path.dirname(os.path.abspath(args.srt)) or "."
+    made = srtkit.split_bilingual(args.srt, out)
+    _log(f"条目 {made['entries']}（中文 {made['zh_entries']} / 英文 {made['en_entries']}）")
+    for k in ("zh_srt", "en_srt"):
+        _log(f"  {k:14s} {made[k]}")
+    _log("")
+    _log("提示：连续文本（便于通读与 AI 检查语义）请用 `hardsub proofread`。")
+    return 0
+
+
+def cmd_proofread(args) -> int:
+    """把碎片字幕接回连续文本，做机械检查，并生成 AI 语义检查用的提示词。"""
+    import json
+
+    from hardsublib import txtkit
+
+    out = args.out or os.path.dirname(os.path.abspath(args.srt)) or "."
+    r = txtkit.export_texts(args.srt, out, gap_ms=args.gap_ms, max_para_chars=args.max_para_chars)
+    _log(f"连续文本已导出（{r['entries']} 条 -> 中文 {r['zh_paragraph_count']} 段 / "
+         f"英文 {r['en_paragraph_count']} 段）")
+    _log("  段落之间用空行分隔；超长段落已在软断点（，、；：等）处切开，方便逐段复核。")
+    for k in ("zh_txt", "en_txt", "bilingual_txt"):
+        if r.get(k):
+            _log(f"  {k:14s} {r[k]}")
+
+    report = txtkit.lint_text(r["zh"], r["en"])
+    findings = txtkit.format_lint(report)
+    _log("")
+    _log("机械层面检查：")
+    _log(findings)
+
+    json_out = args.json or os.path.join(out, "PROOFREAD.json")
+    Path(json_out).write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+    tpl_path = PROMPTS_DIR / "02-proofread-txt.md"
+    prompt_out = Path(args.prompt_out) if args.prompt_out else Path(out) / "PROOFREAD.md"
+    if tpl_path.exists():
+        text = tpl_path.read_text(encoding="utf-8")
+        # 占位符命名与 prompts/02-proofread-txt.md 的契约保持一致
+        for k, v in {
+            "{{SRT}}": os.path.abspath(args.srt),
+            "{{ZH_TXT}}": r["zh_txt"],
+            "{{EN_TXT}}": r["en_txt"],
+            "{{GAP_MS}}": str(args.gap_ms),
+            "{{PARA_COUNT_ZH}}": str(r["zh_paragraph_count"]),
+            "{{PARA_COUNT_EN}}": str(r["en_paragraph_count"]),
+            "{{MECH_FINDINGS}}": findings,
+            "{{OUT_MD}}": str(prompt_out.with_name(
+                os.path.splitext(os.path.basename(args.srt))[0] + ".proofread.md")),
+            "{{OUT_JSON}}": str(json_out),
+        }.items():
+            text = text.replace(k, v)
+        prompt_out.write_text(text, encoding="utf-8")
+        _log(f"\n语义检查提示词 -> {prompt_out}")
+        _log(f"机械检查结果   -> {json_out}")
+    else:
+        _log(f"\n未找到 {tpl_path}，跳过提示词生成。")
+
+    _log("")
+    _log("注意：机械检查只覆盖标点、粘连、重复这类可确定的问题；")
+    _log("语义是否严密、是否与画面一致，需要 AI 通读或看图校对。")
+    total = report["zh_stats"].get("issues", 0) + report["en_stats"].get("issues", 0)
+    return 1 if total and args.fail_on_issue else 0
+
+
+def cmd_lint(args) -> int:
+    r = srtkit.lint_srt_report(args.srt)
+    problems, notes = r["problems"], r["notes"]
+    if args.json:
+        import json
+
+        Path(args.json).write_text(
+            json.dumps({"srt": args.srt, "entries": r["entries"],
+                        "problems": problems, "notes": notes},
+                       ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    _log(f"{args.srt}（{r['entries']} 条）")
+    if not problems and not notes:
+        _log("通过：没有发现结构性问题，也没有启发式提示。")
+        return 0
+
+    if problems:
+        _log(f"\n结构性问题 {len(problems)} 个（基本可以确定是错的）：")
+        for p in problems[: args.max_show]:
+            _log(f"  ✗ {p}")
+        if len(problems) > args.max_show:
+            _log(f"  ... 另有 {len(problems) - args.max_show} 个（--max-show 调整）")
+    if notes:
+        _log(f"\n启发式提示 {len(notes)} 条（需要人/看图判断，不一定是错的）：")
+        _log("  说明：硬字幕的句子天然跨多条，行尾不断句是常态；引号也可能跨条开合。")
+        for n in notes[: args.max_show]:
+            _log(f"  · {n}")
+        if len(notes) > args.max_show:
+            _log(f"  ... 另有 {len(notes) - args.max_show} 条（--max-show 调整）")
+
+    if problems:
+        _log("")
+        _log("提示：结构性问题可先修；画面污染的最终判定仍需看图校对：")
+        _log("      hardsub review --video <video> --srt <srt>")
+    return 1 if problems else 0
+
+
+# --------------------------------------------------------------------------- #
+# 参数解析
+# --------------------------------------------------------------------------- #
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="hardsub",
+        description="把视频里烧录的硬字幕提取成 SRT，并准备 AI 逐帧校对材料。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="完整文档：docs/CLI.md ｜ 给 AI 的操作规程：AGENTS.md",
+    )
+    p.add_argument("--version", action="version", version="hardsub 1.0.0")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add_workdir(sp):
+        sp.add_argument("--workdir", help=f"工作目录（必须纯 ASCII、不含空格，默认 {DEFAULT_WORKDIR}）")
+
+    sp = sub.add_parser("setup", help="一次性初始化：获取并修补引擎、建虚拟环境、装依赖")
+    add_workdir(sp)
+    sp.add_argument("--python", help="用于创建虚拟环境的解释器（需 3.12+）")
+    sp.add_argument("--skip-deps", action="store_true", help="只下载与打补丁，不装依赖")
+    sp.add_argument("--engine-version", default=engine.DEFAULT_REF, help="引擎分支/标签/提交")
+    sp.add_argument("--pip-index", default=os.environ.get("HARDSUB_PIP_INDEX"),
+                    help="pip 镜像源，例如 https://pypi.tuna.tsinghua.edu.cn/simple")
+    sp.add_argument("--lang", default="ch", help="默认识别语言（写入配置）")
+    sp.add_argument("--mode", default="fast", choices=["fast", "auto", "accurate"])
+    sp.add_argument("--force", action="store_true", help="强制重新下载引擎")
+    sp.set_defaults(func=cmd_setup)
+
+    sp = sub.add_parser("probe", help="探测视频：分辨率/帧率/时长/是否已带字幕轨")
+    sp.add_argument("videos", nargs="+")
+    sp.set_defaults(func=cmd_probe)
+
+    sp = sub.add_parser("area", help="自动测量画面里的字幕带")
+    add_workdir(sp)
+    sp.add_argument("--video", required=True)
+    sp.add_argument("--samples", type=int, default=8)
+    sp.add_argument("--save-frames", help="把采样帧存下来，便于人工确认")
+    sp.add_argument("--timeout", type=int, default=1800)
+    sp.add_argument("--json")
+    sp.set_defaults(func=cmd_area)
+
+    sp = sub.add_parser("extract", help="提取硬字幕")
+    add_workdir(sp)
+    sp.add_argument("videos", nargs="+")
+    sp.add_argument("--area", help='绝对像素区域，例如 "445 544 0 960"')
+    sp.add_argument("--area-frac", help='按比例指定区域，例如 "0.82 1.0 0 1"')
+    sp.add_argument("--auto-area", action="store_true", help="先自动测量字幕带再提取")
+    sp.add_argument("--samples", type=int, default=8, help="--auto-area 的采样帧数")
+    sp.add_argument("--out", help="输出目录（默认与视频同目录）")
+    sp.add_argument("--lang", default="ch", help="识别语言，ch = 简体中文+中英双语")
+    sp.add_argument("--mode", default="fast", choices=["fast", "auto", "accurate"])
+    sp.add_argument("--timeout", type=int, default=1800, help="单个视频的超时秒数")
+    sp.add_argument("--force", action="store_true", help="已存在 SRT 也重跑")
+    sp.set_defaults(func=cmd_extract)
+
+    sp = sub.add_parser("review", help="生成 AI 校对包（逐条抽帧 + 总览图 + 提示词）")
+    add_workdir(sp)
+    sp.add_argument("--video", required=True)
+    sp.add_argument("--srt", required=True)
+    sp.add_argument("--out", help="输出目录（默认 <workdir>/review/<name>）")
+    sp.add_argument("--at", type=float, default=0.8,
+                    help="在条目内的取帧位置，0.8 = 条目 80%% 处（滚动字卡后段更干净）")
+    sp.add_argument("--per-sheet", type=int, default=8, help="每张总览图包含几条（默认 8）")
+    sp.add_argument("--width", type=int, default=2, help="放大倍数（小字号汉字建议 2~3）")
+    sp.add_argument("--sheet-width", type=int, default=1280,
+                    help="总览图宽度像素（默认 1280；太大模型会缩放，反而看不清）")
+    sp.add_argument("--pad", type=int, default=6, help="字幕带上方额外保留的像素")
+    sp.add_argument("--y", help='只截取纵向范围，例如 "400,544"（默认画面底部 1/3）')
+    sp.set_defaults(func=cmd_review)
+
+    sp = sub.add_parser("split", help="把中英双语 SRT 拆成 zh/en 两套 SRT")
+    sp.add_argument("srt")
+    sp.add_argument("--out")
+    sp.set_defaults(func=cmd_split)
+
+    sp = sub.add_parser(
+        "proofread",
+        help="把碎片字幕接回连续文本，做机械检查，并生成 AI 语义检查提示词",
+    )
+    sp.add_argument("srt")
+    sp.add_argument("--out", help="输出目录（默认与 SRT 同目录）")
+    sp.add_argument("--gap-ms", type=int, default=1200,
+                    help="相邻条目间隔超过该毫秒数就断段（默认 1200）")
+    sp.add_argument("--max-para-chars", type=int, default=240,
+                    help="段落长度上限，超长会在软断点处切开（默认 240 字）")
+    sp.add_argument("--json", help="把机械检查结果写成 JSON")
+    sp.add_argument("--prompt-out", help="提示词输出路径（默认 <out>/PROOFREAD.md）")
+    sp.add_argument("--fail-on-issue", action="store_true",
+                    help="发现机械问题时以退出码 1 结束（便于 CI 卡口）")
+    sp.set_defaults(func=cmd_proofread)
+
+    sp = sub.add_parser("lint", help="校验 SRT 结构与语言规范性")
+    sp.add_argument("srt")
+    sp.add_argument("--json")
+    sp.add_argument("--max-show", type=int, default=30)
+    sp.add_argument("--strict", action="store_true")
+    sp.set_defaults(func=cmd_lint)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except PathPolicyError as exc:
+        print(f"[路径不合规] {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\n已中断", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

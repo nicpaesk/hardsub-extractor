@@ -1,0 +1,10 @@
+# 统一按 LF 提交，避免 Windows 上检出的 CRLF 制造无意义的 diff
+* text=auto eol=lf
+
+# 图片是二进制，不要做文本转换
+*.jpg binary
+*.png binary
+
+# 字幕样例用 LF，便于跨平台比对
+*.srt text eol=lf
+*.tsv text eol=lf

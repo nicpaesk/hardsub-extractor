@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 工作区产物（默认 C:\hardsub 或 ~/.hardsub，一般不在仓库里，保险起见还是忽略）
+stdin.txt
+engine-*.log
+output/
+review/
+work/
+
+# 字幕与媒体产物
+*.srt
+*.vtt
+*.ass
+*.mp4
+*.mkv
+*.mov
+*.flv
+*.avi
+
+# 工作区产物目录（review 包、抽帧等）
+frames/
+sheets/
+review-pack/frames/
+review-pack/sheets/
+
+# ……但 examples/ 下的示例资源是要进仓库的，必须显式放行，
+# 否则上面的规则会把它们一起忽略掉。
+!examples/**
+!examples/review-pack/frames/**
+!examples/review-pack/sheets/**
+!examples/**/*.srt
+!examples/**/*.tsv
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,14 @@
+# hardsub 自身的依赖
+#
+# 注意：底层 OCR 引擎的依赖（paddlepaddle / paddleocr / pyside6 / opencv 等，
+# 约 500MB）由 `hardsub setup` 自动从引擎项目的 requirements.txt 安装，
+# 请不要手工在这里重复列出，否则两处版本容易打架。
+#
+# 下面只列 hardsub 命令自己用到的库：
+#   probe / review / area 需要 ffmpeg（由 imageio-ffmpeg 提供静态二进制）
+#   review 需要 Pillow 来拼接触表
+#
+# 只跑 split / lint / proofread 的话是纯标准库，不需要装任何东西。
+
+imageio-ffmpeg>=0.5
+Pillow>=10.0
