@@ -55,6 +55,9 @@ def _require_ready(workdir: Path) -> bool:
 
 def cmd_setup(args) -> int:
     workdir = _workdir(args)
+    if args.deep and sys.platform != "darwin":
+        _log("Deep refinement requires macOS.")
+        return 2
     _log(f"工作目录：{workdir}")
     ensure_dirs(workdir)
 
@@ -114,6 +117,9 @@ def cmd_setup(args) -> int:
         if not engine.install_deps(py, workdir, pip_index=args.pip_index, log=_log):
             return 5
 
+    if args.deep:
+        from hardsublib.readers import install
+        install(py, workdir, args.pip_index, args.skip_deps)
     _log("[4/4] 写入配置并自检…")
     engine.write_config(workdir, language=args.lang, mode=args.mode, log=_log)
     if not py.exists():
@@ -240,6 +246,14 @@ def cmd_extract(args) -> int:
 
 def cmd_refine(args) -> int:
     workdir = _workdir(args)
+    from hardsublib.readers import ENGINES
+    names = [name.strip() for name in args.engines.split(",")] if args.engines is not None else None
+    if names and (set(names) - set(ENGINES) or len(set(names)) != len(names)):
+        _log(f"Choose each engine at most once from {', '.join(ENGINES)}")
+        return 2
+    if not args.deep and (args.engines or not args.fill):
+        _log("Use --fill for standard refinement. Use --deep for automatic colors and --engines.")
+        return 2
     if sys.platform != "darwin" or not _require_ready(workdir):
         _log("Refine requires the macOS installation with VideoSubFinder. Run setup on the Mac.")
         return 2
@@ -248,7 +262,8 @@ def cmd_refine(args) -> int:
         return 2
     ensure_dirs(workdir)
     opts = dict(workdir=str(workdir), video=os.path.abspath(args.video),
-                srt=os.path.abspath(args.srt), fills=args.fill, outline=args.outline,
+                srt=os.path.abspath(args.srt), fills=args.fill or [], outline=args.outline,
+                deep=args.deep, engines=names,
                 tolerance=args.tolerance, clean_ocr=args.clean_ocr, force=args.force)
     log_path = workdir / f"refine-{Path(args.srt).stem}.log"
     _log(f"[refine] no-progress watchdog={args.stall_timeout}s log={log_path}")
@@ -418,6 +433,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_workdir(sp)
     sp.add_argument("--python", help="用于创建虚拟环境的解释器（需 3.12+）")
     sp.add_argument("--skip-deps", action="store_true", help="只下载与打补丁，不装依赖")
+    sp.add_argument("--deep", action="store_true", help="Install additional local macOS OCR engines")
     sp.add_argument("--engine-version", default=engine.DEFAULT_REF, help="引擎分支/标签/提交")
     sp.add_argument("--pip-index", default=os.environ.get("HARDSUB_PIP_INDEX"),
                     help="pip 镜像源，例如 https://pypi.tuna.tsinghua.edu.cn/simple")
@@ -459,7 +475,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_workdir(sp)
     sp.add_argument("--video", required=True)
     sp.add_argument("--srt", required=True, help="Original Accurate SRT with its audit files")
-    sp.add_argument("--fill", action="append", required=True, type=color,
+    sp.add_argument("--deep", action="store_true", help="Automatic styles, pixel audit and parallel OCR")
+    sp.add_argument("--engines", help="Deep OCR list (default paddle,vision,tesseract)")
+    sp.add_argument("--fill", action="append", type=color,
                     help="Subtitle color as RRGGBB, R,G,B or quoted VSF RGB. Repeat for more colors.")
     sp.add_argument("--outline", type=color, help="Optional shared outline color in the same format")
     sp.add_argument("--tolerance", type=int, default=32, help="Per-channel mask tolerance, 0 to 255")

@@ -204,7 +204,7 @@ def consolidate(frames, times, windows):
     return segments, checks
 
 
-def verified_frames(video, audit, area, timeline, fills, outline, tolerance):
+def verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor=None):
     y0, y1, x0, x1 = area
     total = len(timeline.stamps)
     started = last_log = time.monotonic()
@@ -225,6 +225,8 @@ def verified_frames(video, audit, area, timeline, fills, outline, tolerance):
                         or row["lines"] != accurate.lines_from_records(row["ocr"])):
                     raise RuntimeError(f"Incorrect or missing Accurate audit at frame {i}")
                 mask = pixel_mask(crop, fills, outline, tolerance)
+                if monitor is not None:
+                    monitor.observe(crop, mask)
                 yield i, *select_boxes(row["ocr"], mask)
                 count += 1
                 now = time.monotonic()
@@ -268,10 +270,12 @@ def clean_readings(video, area, timeline, items, recognizer, fills, outline, tol
         container.close()
 
 
-def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=False, force=False):
+def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=False, force=False,
+           deep=False, engines=None):
+    from . import signals, evidence, readers
     fills = list(dict.fromkeys(color(value) for value in fills))
     outline = color(outline) if outline else None
-    if not fills or not 0 <= tolerance <= 255:
+    if (not fills and not deep) or not 0 <= tolerance <= 255:
         raise ValueError("Provide at least one --fill and a --tolerance between 0 and 255")
     output = srt.with_suffix(".visual.srt")
     report = output.with_suffix(".json")
@@ -295,10 +299,17 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
         raise RuntimeError("Movie and original Accurate timeline differ")
     times = [accurate.milliseconds(s.time - timeline.origin) for s in timeline.stamps]
     times.append(accurate.milliseconds(timeline.end - timeline.origin))
+    monitor = signals.Monitor() if deep else None
+    if deep:
+        styles = signals.discover(video, audit, area, timeline)
+        if not fills:
+            fills = styles["fills"]
     intervals = search(workdir, video, meta, fills, outline)
     windows = window_map(intervals, times)
-    rows = verified_frames(video, audit, area, timeline, fills, outline, tolerance)
+    rows = verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor)
     segments, checks = consolidate(rows, times, windows)
+    if deep:
+        verification = monitor.verify(segments, checks, times)
     for check in checks:
         i = (check["start_frame"] + check["end_frame_exclusive"]) // 2
         check["frame"] = i
@@ -308,7 +319,10 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
                   total_video_frames=total, verified_frames=total, source=str(srt.resolve()),
                   fills=fills, outline=outline, tolerance=tolerance, intervals=intervals,
                   segments=segments, checks=checks)
-    if clean_ocr and (items := segments + [c for c in checks if c["visual_gap"]]):
+    if deep:
+        result.update(styles=styles, verification=verification)
+        evidence.analyze(workdir, video, timeline, result, monitor.signals, engines or readers.ENGINES)
+    elif clean_ocr and (items := segments + [c for c in checks if c["visual_gap"]]):
         models = engine_dir(workdir) / "backend/models/V5"
         recognizer = accurate.ServerOCR(models, max(area[1]-area[0], area[3]-area[2]))
         result["clean_models"] = recognizer.description

@@ -156,7 +156,9 @@ def build(
         t = (e.start_ms + (e.end_ms - e.start_ms) * at) / 1000.0
         times.append(t)
         flag = ""
-        if visual and visual["segments"][i-1].get("clean_ocr", {}).get("disagrees"):
+        if visual and visual["segments"][i-1].get("disagreements"):
+            flag = "OCR differences  "
+        elif visual and visual["segments"][i-1].get("clean_ocr", {}).get("disagrees"):
             flag = "Check cleaned OCR  "
         labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {flag}{_short(e)}")
         z, n = split_zh_en(e.lines, language)
@@ -165,6 +167,8 @@ def build(
     for i, check in enumerate(checks, 1):
         check["id"] = f"C{i:04d}"
         reason = "Possible miss" if check["visual_gap"] else "Color exclusion"
+        if check.get("issues"):
+            reason = " / ".join(check["issues"])
         labels.append(f"{check['id']}  {_ms(check['start_ms'])}  {reason}")
         times.append(Fraction(check["time_exact"]))
 
@@ -185,6 +189,10 @@ def build(
         for i, segment in enumerate(visual["segments"]):
             segment["entry"] = i + 1
             segment["screenshot"] = made[i]
+        if "verification" in visual:
+            from . import evidence as details
+            details.sheets(video, visual, root, sheet_width)
+            log(f"  Boundary evidence sheets={len(times)} -> {root / 'evidence'}")
         (root / "visual.json").write_text(json.dumps(visual, ensure_ascii=False, indent=2), encoding="utf-8")
         log(f"  Additional visual checks={len(checks)} -> {root / 'visual.json'}")
 
@@ -237,7 +245,7 @@ Read `visual.json` in this pack. Verify every draft entry and **all
 check ID and its disposition in your report, including rejected scene text.
 Each check has a source screenshot, frame range and half-open times. A color
 exclusion can hide a real subtitle or a second line. A visual gap means that
-VideoSubFinder saw a candidate where no OCR text survived. Inspect the original
+the visual search or pixel check found a candidate without text. Inspect the original
 pixels and the adjacent frames at each suspected boundary before restoring
 anything. Preserve genuine one-frame cues. Reconcile overlaps with existing
 entries and keep exact display times. Report any unresolved boundaries.
@@ -247,6 +255,26 @@ The image is authoritative. Never copy a vote, an excluded reading or a cleaned
 reading without visible evidence. VideoSubFinder times are approximate search
 hints only. Use source frame PTS for timing. No checks are needed for frames
 outside these entries and candidates unless resolving an ambiguity.
+"""
+            if "verification" in visual:
+                text += """
+
+## Independent checks and OCR evidence
+
+For each numbered entry and each C-numbered check, inspect its corresponding
+`evidence_sheet` in the evidence directory. E numbers match the SRT entries.
+The first and last cells for the cue are inclusive. Compare them with the
+preceding and following frames. The frame labels are zero-based and show
+presentation time in milliseconds. Use the first changed or absent frame's
+time as the exclusive end. Empty panels indicate the movie boundary or
+too few stable frames for a median. No additional frame-by-frame viewing is required.
+
+Read the issues, readings and disagreements in visual.json. A pixel alert
+can indicate an omitted line, a false split, a timing offset or moving scenery.
+Check the source before deciding. Never treat engine votes, median composites
+or processed variants as proof. Verify individual punctuation and line breaks
+on the original frame, including cases where multiple engines agree. Document
+every decision and unresolved issue. Never guess or rewrite dialogue.
 """
         prompt_path.write_text(text, encoding="utf-8")
         log(f"  已生成提示词 -> {prompt_path}")
