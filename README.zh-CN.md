@@ -1,3 +1,5 @@
+> 此分支新增了适用于 Apple Silicon 的英语硬字幕提取和逐条校对流程。请参阅[英文入门指南](README.md)、[命令参考](docs/CLI.md)和[路线图](ROADMAP.md)。下文保留原项目的双语说明。
+
 <div align="center">
 
 # hardsub-extractor
@@ -186,7 +188,7 @@
 ### 1. 安装
 
 ```bash
-git clone https://github.com/liuzhongze7/hardsub-extractor.git
+git clone https://github.com/nicpaesk/hardsub-extractor.git
 cd hardsub-extractor
 ```
 

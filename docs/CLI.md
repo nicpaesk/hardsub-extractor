@@ -15,6 +15,7 @@ hardsub <command> [options]
 | `probe` | Inspect a video: resolution, fps, duration, audio/subtitle streams, ASCII-path check |
 | `area` | Measure the burned-in subtitle band (`ymin ymax xmin xmax`) from sampled frames |
 | `extract` | Extract hard subtitles from one or more videos into SRT |
+| `refine` | Cross-check English Accurate results with macOS VideoSubFinder and optional cleaned OCR |
 | `review` | Build an **AI review pack**: per-entry frames, labeled contact sheets, prompt, TSV |
 | `split` | Split a bilingual SRT into `zh.srt` / `en.srt` / `bilingual.txt` |
 | `proofread` | Stitch entries into continuous text, run mechanical checks, emit an AI semantic-check prompt |
@@ -33,7 +34,8 @@ of the underlying OCR engine. `hardsub` checks this and refuses to run otherwise
 ## `hardsub setup`
 
 ```
-hardsub setup [--workdir DIR] [--python PATH] [--skip-deps] [--engine-version main] [--force]
+hardsub setup [--workdir DIR] [--python PATH] [--skip-deps] [--engine-version REF]
+              [--lang ch|en] [--mode fast|auto|accurate] [--pip-index URL] [--force]
 ```
 
 * `--python PATH` — interpreter used to create the venv. Default: auto-detect `python3.12`/`python`.
@@ -42,6 +44,12 @@ hardsub setup [--workdir DIR] [--python PATH] [--skip-deps] [--engine-version ma
 * `--force` — re-download engine layer even if present.
 
 The command is idempotent: re-running it repairs a broken install.
+The default engine ref is audited commit `49983ecd4e8f27bbaec0ed34039cabab8bae87c1`.
+Setup installs both mobile and PP-OCRv5 server models and the correct platform's
+VideoSubFinder. It patches Accurate's CPU dispatch and exhaustive PTS adapter,
+rejects an unknown upstream layout, and verifies a real OCR inference. Missing
+files are repaired on rerun. Apple Silicon setup requires native ARM64 Python.
+See [Apple Silicon guide](APPLE-SILICON.md) for the tested installation and commands.
 
 ## `hardsub probe`
 
@@ -97,6 +105,7 @@ hardsub extract VIDEO [VIDEO ...]
                 [--lang ch]
                 [--mode fast|auto|accurate]
                 [--timeout SEC]
+                [--stall-timeout SEC]
                 [--force]
 ```
 
@@ -107,14 +116,58 @@ hardsub extract VIDEO [VIDEO ...]
 * `--lang` — recognition language. `ch` (default) means **Simplified Chinese + English
   bilingual**; other values follow the engine layer (`chinese_cht`, `en`, `japan`, `ko`,
   `vi`, `ar`, `es`, `fr`, `de`, `ru`, ...).
-* `--mode` — `fast` (default, mobile PP-OCRv5, CPU-friendly), `auto`, `accurate` (needs the
-  large models and much more time).
-* `--timeout` — per-video watchdog in seconds (default `1800`). The engine layer OCR worker can
-  hang silently; the watchdog kills the process tree and reports it.
+* `--mode` — `fast` (default, original VSE + mobile PP-OCRv5), `auto` (original VSE),
+  `accurate` (every-frame detection **and** recognition with PP-OCRv5 server models
+  on CPU, no sampling or VSF fallback). Accurate bypasses VSE's fuzzy merging,
+  one-second extension and word rewriting; one-frame subtitles are retained.
+* `--timeout` — total extraction seconds: default `1800` for Fast/Auto, `0`
+  (unlimited) for Accurate. An explicit positive value overrides either default.
+* `--stall-timeout` — process-tree watchdog after this many seconds without log
+  activity; default `900`, `0` disables. Genuine process/OCR/decoder failures return
+  an error. Ctrl-C terminates the extraction process group.
 * `--force` — re-extract even if the SRT already exists.
 
 Output: `<out>/<name>.srt`. Non-ASCII video paths are transparently copied into the ASCII
 workdir first, so you can keep your videos wherever you like.
+Accurate outputs `.frames.jsonl` (one entry per processed frame) and
+`.accuracy.json` (exact counts, backend/models, failure status and event boundaries).
+It requires a fresh run or `--force` if the SRT already exists. PTS defines half-open
+subtitle intervals; SRT rounds to the nearest millisecond. Missing/corrupt timing
+fails instead of using average FPS. Full-image `--area-frac "0 1 0 1"` avoids
+clipping unusual subtitle positions but includes scene text for review to remove.
+
+## `hardsub refine`
+
+```
+hardsub refine --video VIDEO --srt ORIGINAL.srt --fill RRGGBB [--fill RRGGBB ...]
+               [--outline RRGGBB] [--tolerance 32] [--clean-ocr]
+               [--stall-timeout 900] [--force]
+```
+
+Optional macOS pass for a completed `--mode accurate --lang en` run. Keep the
+original SRT beside its `.hardsub.json`, `.accuracy.json` and `.frames.jsonl`.
+The command checks frame coverage, PTS and pixel hashes against the source.
+It uses an isolated copy of the bundled VideoSubFinder CLI and settings.
+No global settings are changed. Failures abort the pass.
+
+* `--fill` accepts hex `EBEBEB`, decimal `235,235,235` or a quoted VideoSubFinder
+  string such as `"RGB: r:235 g:235 b:235 L:235"`. Repeat for multiple colors.
+  RGB determines the color. The program computes luminance for the VSF settings.
+* `--outline` uses the same formats. Only supply it if all captions share that
+  outline. The mask requires an outline pixel within four pixels of the fill.
+* `--tolerance` sets the allowed difference per RGB channel (0–255) for local
+  pixel masks. VSF uses its own color tolerances. An OCR box needs at least
+  three matching pixels and at least 1% of its pixels matching the mask.
+* `--clean-ocr` runs both PP-OCRv5 server models on a black-on-white mask from
+  one middle frame per draft entry and possible missed interval. Results and
+  disagreements go into the report for visual review only.
+* `--stall-timeout` sets the watchdog in seconds with no worker log output.
+  Zero disables it. There is no total time limit.
+* `--force` replaces existing `ORIGINAL.visual.srt` and `ORIGINAL.visual.json`
+  when retuning. Keep verified edits in a separate reviewed SRT.
+
+Use the [Mac workflow](APPLE-SILICON.md#cross-check-with-videosubfinder) for
+color selection, voting rules and interpretation of visual checks.
 
 ## `hardsub review`
 
@@ -122,6 +175,7 @@ workdir first, so you can keep your videos wherever you like.
 hardsub review --video VIDEO --srt FILE [--out DIR]
                [--at 0.8] [--per-sheet 8] [--width 2] [--sheet-width 1280]
                [--pad 6] [--y "ymin,ymax"]
+               [--lang en|ch]
 ```
 
 Builds everything an AI agent (or a human) needs to *verify* the OCR result against the
@@ -135,6 +189,12 @@ picture:
   sheets/sheet-01.png        labeled contact sheets, `--per-sheet` frames each
   original.srt               copy of the input SRT
 ```
+
+For `<name>.visual.srt`, keep `<name>.visual.json` beside it. The default pack
+directory is `<workdir>/review/<name>.visual`. The pack adds `visual.json`
+with evidence for each entry, plus C-numbered checks on the contact sheets for
+excluded text and possible misses. Checks use a representative frame of each
+candidate range. They can exist even if no SRT entry survived the color filter.
 
 * `--at 0.8` — where inside each entry to grab the frame. `0.8` means 80% into the entry.
   This matters: burned-in videos often have a **scrolling caption** that overlaps the
@@ -151,11 +211,17 @@ picture:
   becomes unreadable, which defeats the purpose.
 * `--pad` — extra pixels kept above the crop, so a caption sitting just above the subtitle is
   still visible.
+* `--lang en` — select the English literal-transcription prompt; auto-detected from
+  extraction metadata when omitted. English/Accurate uses sequential PTS decoding
+  to capture the displayed frame, including one-frame VFR subtitles. `frames.json`
+  records frame indices/PTS. `entries.tsv` preserves multiline fields with standard
+  TSV quoting and a `lines_json` array. Labels sit above the picture. Missing
+  screenshots fail the pack. `--at` must satisfy `0 <= at < 1`.
 
 ## `hardsub split`
 
 ```
-hardsub split SRT [--out DIR]
+hardsub split SRT [--out DIR] [--lang en|ch]
 ```
 
 Splits a bilingual SRT (one Chinese line + one English line per entry) into:
@@ -169,12 +235,16 @@ Splits a bilingual SRT (one Chinese line + one English line per entry) into:
 `split` keeps the original per-entry cuts on purpose: it is what you use when you need to
 point at a specific moment. If you want readable **continuous** text instead, use
 `proofread` — the two commands are deliberately different, not redundant.
+For English-only subtitles, `--lang en` preserves all original line breaks in
+`.en.srt`; an empty `.zh.srt` is expected. Two English lines are not treated as
+Chinese + English. Repeated dialogue after a gap is retained.
 
 ## `hardsub proofread`
 
 ```
 hardsub proofread SRT [--out DIR] [--gap-ms 1200] [--max-para-chars 240]
                       [--json FILE] [--prompt-out FILE] [--fail-on-issue]
+                      [--lang en|ch]
 ```
 
 A sentence is usually chopped across several subtitle entries. `proofread` stitches the
@@ -206,6 +276,10 @@ model can cite "paragraph 3" unambiguously), plus `name.bilingual.txt` with `[00
 per-entry pairs.
 
 Exit code is `1` when mechanical issues exist **and** `--fail-on-issue` is given.
+With `--lang en`, missing Chinese is not an error and `PROOFREAD.md` uses the
+English diagnostic prompt. It forbids rewriting, translation or invented text;
+suspected errors require frame evidence. The continuous reading view keeps
+repetitions and must not overwrite SRT line breaks.
 
 > Mechanical checks cannot replace frame-level review. Text that reads perfectly can still
 > disagree with what is on screen. Use `review` for that; the two are complementary.
@@ -213,7 +287,7 @@ Exit code is `1` when mechanical issues exist **and** `--fail-on-issue` is given
 ## `hardsub lint`
 
 ```
-hardsub lint SRT [--json FILE] [--strict] [--max-show N]
+hardsub lint SRT [--json FILE] [--strict] [--max-show N] [--lang en|ch]
 ```
 
 Two severity tiers, because they mean very different things:
@@ -235,3 +309,8 @@ Exit code is `1` only when `problems` is non-empty, so `lint` can gate CI withou
 defeated by the inherent messiness of hard-subtitle text.
 
 Exit code is `0` when clean, `1` when issues are found (so it can gate CI).
+
+`--lang en` permits more than two original English lines and disables the
+bilingual Title-Case graphic heuristic. Exact duplicates are flagged only when
+their time intervals touch; repetition after a blank gap is legitimate. Invalid
+blocks/timecodes and nonsequential input indices are reported, not silently lost.

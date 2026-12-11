@@ -1,0 +1,162 @@
+# Recorded validation on the M1 Mac
+
+Tested locally on 2026-12-11, native ARM64 Python 3.12.7, PaddlePaddle 3.3.1,
+PaddleOCR 3.4.1, PaddleX 3.4.3, PyAV 16.1.0. VSE 2.2.0 upstream commit:
+`49983ecd4e8f27bbaec0ed34039cabab8bae87c1`.
+
+## Real OCR through the installed VSE CLI
+
+```bash
+.hardsub/venv/bin/python tests/validate_accuracy.py --workdir .hardsub
+```
+
+This invokes `backend/main.py`, its setup-patched `run()` and
+`extract_frame_by_det()`, then the exhaustive adapter. It does **not** substitute
+an oracle or mocked OCR. The actual models loaded were `PP-OCRv5_server_det` and
+`PP-OCRv5_server_rec`, native Paddle CPU, FP32, no hardware acceleration or fallback.
+
+| Fixture | Decoded / OCR-processed | Events | Missing events | Exact text / line breaks | Boundary error |
+|---|---:|---:|---:|---|---:|
+| CFR MKV, 25 fps, 0.640 s | 16 / 16 | 7 | 0 | All matched | 0 ms |
+| VFR MKV, 0.980 s | 16 / 16 | 7 | 0 | All matched | 0 ms |
+
+Both passes independently decode all frames. Assertions compare all 16 frame
+indices, PTS and per-frame OCR line arrays to the known fixture, including blank
+frames. Each emitted SRT event's exact text, start and exclusive end must match.
+No skipped or failed frames, missing subtitles or off-by-one-frame boundaries
+were observed in either fixture. These checks passed again after the wrapper's
+output verification changes.
+
+The VFR expected/actual events are:
+
+| Start–end (ms) | Literal subtitle |
+|---|---|
+| 40–180 | `Hello, world!` |
+| 180–220 | `Wait!` |
+| 220–350 | `Wait?` |
+| 470–510 | `GO!` |
+| 550–670 | `Keep THIS line.` + newline + `And this one.` |
+| 750–790 | `Hello, world!` |
+| 900–980 | `Last subtitle.` |
+
+The fixtures include adjacent punctuation-only changes, one-frame captions,
+blank intervals, a multiline caption, a repeated greeting after a gap and a
+subtitle extending through the final frame. OCR processing took about 7.3 seconds
+per fixture, excluding interpreter/model startup. This is not a movie benchmark.
+
+Artifacts are in `.hardsub/validation/`: `results.json`, generated MKVs,
+`*.expected.json`, raw test SRTs, complete frame audits and coverage reports.
+Generated test files are intentionally excluded from Git; the reproducible fixture
+generator and assertions are tracked in `tests/`.
+
+## Regression and failure tests
+
+```bash
+.hardsub/venv/bin/python -m unittest discover -s tests -v
+```
+
+**42 tests passed** across the original suite and the visual extension.
+
+- Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
+  subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
+- H.264 with B-frames, VFR PTS and a 2-second media origin: decoded presentation
+  order and normalized timestamps match the fixture. This timing test uses an
+  injected text oracle, not real OCR; real OCR is tested separately above.
+- OCR exceptions, corrupt frames, missing or nonmonotonic PTS, unknown final
+  duration, decode-pass disagreement and mismatched OCR arrays fail explicitly.
+  Failed runs preserve existing output and never silently switch algorithms.
+- Actual subprocess total timeout, no-progress watchdog with unlimited total
+  duration, and nonzero process failure handling.
+- Setup patch idempotence; CPU Accurate dispatch; unchanged Fast/Auto dispatch;
+  unknown upstream layout rejection; server-model/platform manifests; pinned-SHA
+  git fallback; relative workdir resolution; mode-specific config defaults.
+- PTS-based review selection for brief VFR captions; complete screenshots and
+  label alignment; multiline TSV and English prompt; English/bilingual split;
+  repeated dialogue after gaps; linting of invalid indices/blocks; safe staging.
+- Color parsing, multiple fills and outline support, per-box filtering, visual
+  interval overlap, spacing votes and ties, one-frame changes, candidate-only
+  review, missing or mismatched audit rows and failure preservation. An injected
+  OCR miss verifies that even an empty draft can surface a one-frame candidate
+  on the correct VFR screenshot. The cleaned reading stays out of that draft.
+
+Fast and Auto additionally passed **real OCR smoke tests** using their existing
+model selection. Their extraction algorithms and postprocessing remain the
+upstream implementation. Full-movie Fast/Auto timing/accuracy was not benchmarked.
+
+## Optional macOS visual pass
+
+Run this from the repository root with the installed Mac environment.
+
+```bash
+.hardsub/venv/bin/python tests/validate_visual.py --workdir .hardsub
+```
+
+The test regenerates three MKVs, runs real Accurate extraction, invokes the
+bundled VideoSubFinder with `--fill EBEBEB`, runs `--clean-ocr`, checks that the
+original SRT stayed byte-identical and builds the review packs. Artifacts live
+in `.hardsub/validation/visual/`. The following results were observed locally.
+
+| Clip | Frames checked | Raw entries | VSF intervals | Visual entries | Expected entries | Timing errors |
+|---|---:|---:|---:|---:|---:|---:|
+| Moving background and orange sign | 90/90 | 37 | 1 | 1 | 1 | 0 |
+| CFR | 16/16 | 7 | 0 | 7 | 7 | 0 |
+| VFR | 16/16 | 7 | 0 | 7 | 7 | 0 |
+
+In the station clip, the lower line reads “Don't miss the last train.” on
+frames 34 through 77. The raw OCR had correct spacing on 24 of 44 frames.
+Filtering removed the sign and the strict majority recovered the exact line.
+The draft starts at 1360 ms and ends at 3120 ms, the first absent frame's PTS.
+The VSF end hint was 3119 ms. A second run with two fill colors and a dark
+outline also yielded a single entry.
+
+Both timing clips kept every cue, including the change from “Wait!” to “Wait?”
+and the one-frame “GO!”. The high-contrast reading misread “Wait!” as “Waitl”
+and “GO!” as “GOI” on both clips. These readings were flagged for review and
+did not replace any text. All 15 subtitle screenshots and 12 extra sign checks
+were visually inspected. Lint, split and proofread passed on all three reviewed
+files. No missed cues or boundary errors were found **on these fixtures**.
+The results do not establish full-movie accuracy or guarantee that a color
+profile generalizes to other films.
+
+## Setup persistence and native installation
+
+Fresh setup installed the ARM64 environment and both server models. Repeated setup
+passed the real OCR smoke test. A forced setup re-downloaded the original upstream
+`main.py`, reapplied the patches, and produced **the identical patched SHA-256**:
+
+`e5b276c3d82115a6c736503e9fb37e6824b6fe516b1f431de55fc25141d3df6d`
+
+The installed macOS VideoSubFinder is a native ARM64 Mach-O executable. The bundled
+FFmpeg is `ffmpeg-macos-aarch64-v9.0`. No Rosetta, ONNX/CoreML or MPS/ANE OCR was used.
+`pip check` found no broken dependencies. Setup records all package versions in
+`.hardsub/requirements-installed.txt`.
+
+## Visual review and reading pass
+
+All seven VFR occurrences were visually checked against the two numbered contact
+sheets. No text corrections, deletions, additions or inferred characters were
+needed. Entry 5's two original lines and every punctuation/capitalization choice
+were preserved. The reviewed `.en.srt` is byte-identical to the reviewed SRT,
+UTF-8 without BOM. `lint --lang en`, `split --lang en` and `proofread --lang en`
+completed successfully, with zero mechanical findings. The diagnostic reading
+pass retained repeated dialogue and original capitalization without rewriting.
+
+Evidence, reviewed SRT, `REVIEW.md`, `PROOFREAD.md`, `PROOFREAD.json` and the completed
+`vfr.reviewed.proofread.md` are in `.hardsub/validation/review-vfr/`.
+
+## Limits of this evidence
+
+This establishes exhaustive processing and precise timing **on the fixtures**,
+not perfect OCR on arbitrary movies. The fixture backgrounds are simple and the
+letters are clear. A separate setup font sample produced `Hello,world!` instead
+of `Hello, world!`; the bootstrap liveness test therefore uses the single word
+`Hello`, while the integration tests still compare complete strings, punctuation
+and spaces exactly. This observed OCR spacing error is why visual review is required.
+
+Fades, small text, compression, moving backgrounds and unusual fonts remain
+unmeasured here. Exact text matching can fragment fluctuating OCR, or miss a real
+change when two different frames are recognized identically. Full-image OCR may
+include scene text. SRT quantizes rational frame times to milliseconds; source PTS
+remains in the audit. Unusable/missing final timing fails rather than being guessed.
+CoreML model conversion and output parity have not been validated. No claim of
+accuracy-neutral Apple GPU/Neural Engine acceleration is made.

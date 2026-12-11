@@ -9,6 +9,31 @@
 
 ## 0. 这个工具是什么
 
+### English-only movies / Accurate mode
+
+For English-only movie subtitles use `--lang en --mode accurate`, following
+`docs/APPLE-SILICON.md`. The bilingual two-line contract below applies to bilingual
+material only. English entries preserve **all original English line breaks** and
+never require a Chinese line. `review --lang en` (or extraction metadata) selects
+`prompts/01-review-en.md`; `proofread --lang en` selects `prompts/02-proofread-en.md`.
+Verify every subtitle occurrence against its screenshot, not every video frame.
+Preserve literal wording, punctuation and capitalization; never rewrite or translate.
+
+Accurate mode uses the setup-patched VSE `extract_frame_by_det()` on CPU and a
+Hardsub adapter that OCRs every decoded frame with PP-OCRv5 server models. Require
+the successful `.accuracy.json` report and full `.frames.jsonl` coverage before
+claiming exhaustive processing. PTS timestamps replace average-FPS arithmetic.
+Total timeout defaults to unlimited for Accurate; the configurable no-progress
+watchdog remains enabled. Fast/Auto keep the original VSE algorithms. Patches
+belong in setup, never in manual edits to the downloaded engine.
+
+On macOS, English Accurate extractions may optionally go through `refine`
+before `review`. Use the source subtitle colors, retain the raw audit and follow
+the visual draft's `PROMPT.md`. Inspect every numbered subtitle and every extra
+C-numbered check against source pixels, including excluded lines and gaps.
+Cleaned OCR and spacing votes are suggestions. Verify uncertain boundaries
+against the source PTS. See `docs/CLI.md` and `docs/APPLE-SILICON.md`.
+
 把视频里**烧录在画面上的硬字幕**（hardcoded / hardsub）OCR 成 SRT，
 再用 AI **对着画面逐条校对**，最后做一次语言层面的通畅性与逻辑检查。
 
