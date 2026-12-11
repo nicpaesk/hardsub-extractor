@@ -32,6 +32,14 @@ For unattended review, install and sign in to a vision-capable CLI. From the rep
 | Antigravity CLI | `./scripts/hardsub.sh movie --antigravity` |
 | OpenCode | `./scripts/hardsub.sh movie --opencode` |
 
+Use `--model` and `--reasoning` to choose a vision model and its effort for the entire review. Omit both to use the client's defaults on a new run. For example, on a Mac with access to GPT-6.3 Astra, run
+
+```bash
+./scripts/hardsub.sh movie --tesseract --codex --model gpt-6.3-astra --reasoning high
+```
+
+See [model and reasoning examples for all four clients](docs/AUTOMATIC-REVIEW.md#choose-a-model-and-reasoning-level). Resuming with the same client restores the saved choices.
+
 **Automatic image review is selective by default.** The AI checks disagreements, low confidence, suspicious punctuation or spacing, possible omissions and timing alerts. High-confidence matches keep their original OCR text. The AI proofreads the entire dialogue and can request more screenshots. Add `--review-mode exhaustive` to visually inspect every occurrence and candidate. Local OCR always processes every frame in Accurate mode.
 
 Add `--tesseract` to both setup and movie for the optional third OCR reader. To check a client without a movie, run `./scripts/hardsub.sh ai-review --codex --check` with your chosen flag. See [automatic review](docs/AUTOMATIC-REVIEW.md) for executable names, model selection, recovery and limits.

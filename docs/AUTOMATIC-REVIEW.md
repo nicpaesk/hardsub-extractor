@@ -41,15 +41,30 @@ For an independent image reading of every occurrence and candidate, choose exhau
 
 Changing the image review mode leaves per-frame OCR, candidate generation, timestamps and the full text check unchanged. The manual workflow still requires checking every image.
 
+## Choose a model and reasoning level
+
+Use the same options on `movie`, `ai-review --check` and `ai-review --pack`. The selection applies to the image check, blind readings, comparisons, rechecks and text proofreading. The table shows examples. Choose a vision-capable model and an effort level available through your own client and account.
+
+| Client | Example command | How the wrapper passes effort |
+|---|---|---|
+| [Codex](https://developers.openai.com/codex/config-reference/) | `./scripts/hardsub.sh movie --tesseract --codex --model gpt-6.3-astra --reasoning high` | Per-run `model_reasoning_effort` configuration |
+| [Claude Code](https://code.claude.com/docs/en/cli-reference) | `./scripts/hardsub.sh movie --tesseract --claude --model opus --reasoning high` | `--effort high` |
+| [Antigravity CLI](https://antigravity.google/docs/cli/headless/) | `./scripts/hardsub.sh movie --tesseract --antigravity --model gemini-4-neon-high --reasoning high` | `--effort high` with the model slug from `agy models` |
+| [OpenCode](https://opencode.ai/docs/models/) | `./scripts/hardsub.sh movie --tesseract --opencode --model openai/gpt-6.1-sol --reasoning high` | `provider/model#high` or the separate `--variant high` when advertised by `opencode run --help` |
+
+Omit both options on a new run for the client's defaults. `--effort` and `--reasoning-effort` are aliases for `--reasoning`. The wrapper accepts `low`, `medium`, `high`, `xhigh` and `max` for Codex, Claude Code and Antigravity. Some models support fewer levels. Codex also accepts model-specific levels such as `ultra` when available. OpenCode requires `--model provider/model` with an effort and accepts custom variant names. You can also supply `--model 'provider/model#variant'` directly.
+
+The wrapper logs the requested settings and records them for each completed batch. Model support and the actual amount of reasoning are controlled by the underlying client and service. Higher effort may use more quota or take longer. The wrapper never retries a failed request at a lower effort or with a different model.
+
 ## Test a model first
 
 The following example makes a small, real request using only a synthetic verification image. Replace the reviewer flag with the one from the table if needed. No movie is required.
 
 ```bash
-./scripts/hardsub.sh ai-review --codex --check
+./scripts/hardsub.sh ai-review --codex --model gpt-6.3-astra --reasoning high --check
 ```
 
-By default the CLI chooses the model. Use `--model` to specify a vision-capable model accepted by that client. OpenCode takes a `provider/model` identifier. Use the same option on the check and movie commands. A passing check demonstrates that this client and model read the test image in unattended mode. It cannot guarantee accuracy or sufficient remaining account quota.
+Use the same model and reasoning options on the check and movie commands. A passing check demonstrates that this client read the test image in unattended mode. It cannot guarantee transcription accuracy, the reasoning budget used or sufficient remaining account quota.
 
 ## What happens during a run
 
@@ -71,7 +86,9 @@ After signing back in or waiting for the quota to reset, select the same movie a
 ./scripts/hardsub.sh movie --codex --resume
 ```
 
-The launcher also prints a shell-quoted `ai-review --pack` command with the actual directory, model and options. Copy that line to resume a specific pack, including after a custom crop. The standalone command can start on an untouched English blind pack produced by `review`.
+The launcher also prints a shell-quoted `ai-review --pack` command with the actual directory, model and reasoning options. Copy that line to resume a specific pack, including after a custom crop. The standalone command can start on an untouched English blind pack produced by `review`.
+
+When resuming with the same client, omitting both settings reuses the saved request. Pass only `--reasoning` to change the effort on the saved model, or `--reasoning default` to use the client's default effort. Passing a new `--model` starts with its default effort unless you also set `--reasoning`. Switching clients starts with the new client's settings. Changes apply to remaining batches. For checkpoints created before model and reasoning settings were saved, repeat your options when resuming.
 
 The wrapper records the mode, selected IDs, reasons and validated batches atomically in `.ai-review/state.json` inside the pack. A failed batch is uncommitted. A restart can use a smaller batch size. Resume keeps the saved mode, including exhaustive review for runs started before selective review was available. Use a fresh pack to change modes. A change of reviewer must be explicit and only applies to remaining work. There is no automatic provider switching or background retry loop. Resume covers AI review after pack creation. It cannot restore an interrupted initial extraction or deep OCR pass.
 

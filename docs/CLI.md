@@ -61,7 +61,7 @@ See [Apple Silicon guide](APPLE-SILICON.md) for the tested installation and comm
 
 ```bash
 ./scripts/hardsub.sh movie [VIDEO] [--tesseract] [--workdir DIR]
-  [--codex | --claude | --antigravity | --opencode] [--model MODEL]
+  [--codex | --claude | --antigravity | --opencode] [--model MODEL] [--reasoning LEVEL]
   [--review-mode selective|exhaustive] [--batch-size 3] [--agent-timeout 900] [--resume]
 ```
 
@@ -89,7 +89,7 @@ extraction and refinement and keeps the original review mode.
 ```
 hardsub ai-review (--pack DIR | --check)
   (--codex | --claude | --antigravity | --opencode)
-  [--review-mode selective|exhaustive] [--model MODEL]
+  [--review-mode selective|exhaustive] [--model MODEL] [--reasoning LEVEL]
   [--batch-size 3] [--agent-timeout 900] [--workdir DIR]
 ```
 
@@ -103,7 +103,12 @@ hardsub ai-review (--pack DIR | --check)
   evidence or an unusable frame audit sends all IDs for review. Both modes
   proofread the complete text. The manual `review` and `reveal` commands still
   require a first reading for every ID.
-- `--model` selects a CLI-specific model. The client default applies when omitted.
+- `--model` selects a vision-capable model. `--reasoning LEVEL` (aliases
+  `--effort` and `--reasoning-effort`) requests a supported effort or
+  OpenCode variant. OpenCode needs a `provider/model` when specifying a variant.
+  New runs use client defaults when omitted. Resume with the same client to
+  reuse saved settings. An explicit model uses its own effort default unless
+  overridden. See [examples for each client](AUTOMATIC-REVIEW.md#choose-a-model-and-reasoning-level).
 - `--batch-size` accepts 1 through 8 IDs per visual request. `--agent-timeout`
   is a positive per-request timeout in seconds.
 - Selecting an AI client can send images and text to its configured provider.

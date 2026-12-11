@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**104 tests passed** across the baseline, visual refinement and review suites.
+**110 tests passed** across the baseline, visual refinement and review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -255,6 +255,12 @@ Regression tests include timeouts, missing clients, bad image codes,
 incomplete batches, quota failures, interruption during reveal, stale images,
 manual edits, conflicting time intervals and reinspection after proofreading.
 Checkpoint tests simulate interruption without consuming account quota.
+
+The installed Codex CLI also passed a live synthetic image check with
+`--model gpt-6.3-astra --reasoning high`. The command requested those settings.
+The response confirms the image was read and does not report the reasoning
+budget used. Tests with simulated clients cover both OpenCode variant formats,
+per-client effort flags, invalid options and restoring settings on resume.
 
 ### Selective review
 
