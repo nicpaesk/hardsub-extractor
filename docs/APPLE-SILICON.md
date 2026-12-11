@@ -7,8 +7,9 @@ supports a manually selected color and a single supplemental OCR engine.
 
 For hands-off review, see [automatic review](AUTOMATIC-REVIEW.md). Select
 one signed-in client with `movie --codex`, `movie --claude`,
-`movie --antigravity` or `movie --opencode`. This can send screenshots
-and subtitle text to the configured provider.
+`movie --antigravity` or `movie --opencode`. The default sends selected
+screenshots and the full subtitle text to the configured reviewer.
+Add `--review-mode exhaustive` to check every subtitle image.
 
 ## Set up the environment
 

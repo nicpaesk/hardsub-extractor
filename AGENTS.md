@@ -19,9 +19,11 @@ over the bilingual pack layout and prompts in later sections.
 
 When the user selects automatic review, use `movie` with one reviewer flag
 or resume the existing pack with `ai-review --pack`. See
-[automatic review](docs/AUTOMATIC-REVIEW.md). Never substitute a different
-provider or publish a staged file after an incomplete review. Otherwise follow
-the manual steps below.
+[automatic review](docs/AUTOMATIC-REVIEW.md). New automatic runs use selective
+image review and full text diagnostics. Respect `--review-mode exhaustive`
+when requested. Distinguish OCR-only entries from independent image readings
+in reports. Never substitute a different provider or publish a staged file
+after an incomplete review. Otherwise follow the manual steps below.
 
 1. Run `review --lang en` with an empty output directory. In a fresh context,
    follow only its `PROMPT.md` before reveal. Inspect every E and C image, then

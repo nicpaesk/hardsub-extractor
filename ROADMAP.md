@@ -26,11 +26,12 @@ All six features below are available through [setup and refinement with `--deep`
 - [x] Make Tesseract opt-in at installation and runtime. Isolate its readings after reveal.
 - [x] Preserve the original SRT byte for byte, including short cues, spacing variants and lines rejected by color. Keep all edits as review proposals.
 - [x] Compare five visual channels on every frame. Verify a missing yellow line when the selected palette contains only white.
-- [x] Require complete blind transcriptions before revealing OCR. Reject stale evidence and retain the independent reading for comparison.
+- [x] Require blind transcriptions for every selected image before revealing OCR. Reject stale evidence and retain the independent reading for comparison.
 
 ## Automatic review
 
 - [x] Launch one signed-in CLI for both visual passes and a diagnostic reading.
+- [x] Default to selective image review, record the reason for each selection and retain exhaustive review as an option. Reopen screenshots flagged during full text proofreading.
 - [x] Check vision support before OCR, validate image codes, checkpoint completed batches and resume after interruption.
 - [ ] Run authenticated end-to-end trials with Claude Code, Antigravity CLI and OpenCode. Codex has passed short synthetic trials.
 

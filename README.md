@@ -6,7 +6,7 @@ Extract English subtitles burned into the picture of an MKV movie on Apple Silic
 
 This fork of [liuzhongze7/hardsub-extractor](https://github.com/liuzhongze7/hardsub-extractor) adds CPU support for exhaustive Accurate mode, variable-frame-rate timing, English-only review and an optional visual search. The original Fast, Auto and bilingual workflows remain available.
 
-**For the most thorough checks on a Mac**, use [deep review](docs/DEEP-REVIEW.md). Five visual checks cover every frame. PaddleOCR and Apple Vision run concurrently on multiple versions of each candidate image. Optional Tesseract readings stay separate. The selected reviewer transcribes the pictures before seeing OCR. The original SRT is preserved.
+On a Mac, [deep review](docs/DEEP-REVIEW.md) runs five visual checks on every frame. PaddleOCR and Apple Vision run concurrently on multiple versions of each candidate image. Optional Tesseract readings stay separate. The original SRT is preserved.
 
 ## Install on an Apple Silicon Mac
 
@@ -32,11 +32,13 @@ For unattended review, install and sign in to a vision-capable CLI. From the rep
 | Antigravity CLI | `./scripts/hardsub.sh movie --antigravity` |
 | OpenCode | `./scripts/hardsub.sh movie --opencode` |
 
+**Automatic image review is selective by default.** The AI checks disagreements, low confidence, suspicious punctuation or spacing, possible omissions and timing alerts. High-confidence matches keep their original OCR text. The AI proofreads the entire dialogue and can request more screenshots. Add `--review-mode exhaustive` to visually inspect every occurrence and candidate. Local OCR always processes every frame in Accurate mode.
+
 Add `--tesseract` to both setup and movie for the optional third OCR reader. To check a client without a movie, run `./scripts/hardsub.sh ai-review --codex --check` with your chosen flag. See [automatic review](docs/AUTOMATIC-REVIEW.md) for executable names, model selection, recovery and limits.
 
 **Selecting a reviewer may send images and dialogue to its configured provider and consume quota.** For local pack preparation only, run `./scripts/hardsub.sh movie` without a reviewer flag.
 
-The launcher probes your selected movie, runs English Accurate over the full picture, performs deep refinement and builds the blind review pack. An optional reviewer completes both visual passes and diagnostics. It stops on the first failure or when it finds a text subtitle track. [Inspect or extract an existing text track](docs/APPLE-SILICON.md#extract-a-movie) before considering OCR.
+The launcher probes your selected movie, runs English Accurate over the full picture, performs deep refinement and builds the blind review pack. An optional reviewer completes both visual passes for the selected images and runs diagnostics. It stops on the first failure or when it finds a text subtitle track. [Inspect or extract an existing text track](docs/APPLE-SILICON.md#extract-a-movie) before considering OCR.
 
 Files go into `output/` and `review/` under your current directory. Use the printed pack path in the review steps below. The launcher uses the local `.hardsub` installation when available. An explicit `--workdir` or `HARDSUB_WORKDIR` takes priority.
 

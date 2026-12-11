@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**94 tests passed** across the baseline, visual refinement and deep review suites.
+**104 tests passed** across the baseline, visual refinement and review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -228,7 +228,8 @@ that every subtitle in a full-length movie will be detected or read correctly.
 ## Automatic review
 
 The installed Codex CLI (0.177.1) was signed in with ChatGPT on the M1 Mac.
-The following trials made real model requests using generated material only.
+The following exhaustive trials predate the change to selective review.
+They made real model requests using generated material only.
 The CLI received fresh batches of original screenshots and boundary panels
 before OCR disclosure, then received the corresponding comparison evidence.
 
@@ -254,3 +255,19 @@ Regression tests include timeouts, missing clients, bad image codes,
 incomplete batches, quota failures, interruption during reveal, stale images,
 manual edits, conflicting time intervals and reinspection after proofreading.
 Checkpoint tests simulate interruption without consuming account quota.
+
+### Selective review
+
+An offline replay used the same two-color VFR fixture, the real three-reader
+report and saved Codex answers from the exhaustive trial. The default selected
+five of seven occurrences and the additional candidate. Two high-confidence
+occurrences kept their OCR text. Both image passes covered the same six IDs.
+The final SRT matched the exhaustive result byte for byte, including all seven
+cues and 14 boundaries. The replay made no new model requests.
+
+With simulated, fully agreeing primary readers and a dissenting Tesseract,
+the seven-cue fixture required zero subtitle images and one complete text
+check. Tests also cover a shared recognition error flagged by proofreading,
+low confidence on a later frame, missing audit data, selection on resume
+and compatibility with earlier exhaustive checkpoints. Savings and missed
+errors will vary with the movie.

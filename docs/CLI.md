@@ -62,7 +62,7 @@ See [Apple Silicon guide](APPLE-SILICON.md) for the tested installation and comm
 ```bash
 ./scripts/hardsub.sh movie [VIDEO] [--tesseract] [--workdir DIR]
   [--codex | --claude | --antigravity | --opencode] [--model MODEL]
-  [--batch-size 3] [--agent-timeout 900] [--resume]
+  [--review-mode selective|exhaustive] [--batch-size 3] [--agent-timeout 900] [--resume]
 ```
 
 Omit VIDEO for a macOS file picker. Cancelling leaves the movie and outputs untouched.
@@ -78,16 +78,19 @@ and `review/<movie>.deep/` in the current directory. Follow the printed
 `PROMPT.md` for both review stages. For an existing draft or different crop,
 use the individual commands instead.
 
-With a reviewer selected, run a generated image check before extraction, then
-start both review passes, lint, split and proofread. `--resume` requires a
-reviewer and a matching existing movie pack. It skips extraction and refinement.
+With a reviewer selected, the launcher checks a generated image before extraction,
+then runs selective image review, lint, split and full text proofreading.
+`--review-mode exhaustive` sends every occurrence and candidate for image review.
+`--resume` requires a reviewer and a matching existing movie pack. It skips
+extraction and refinement and keeps the original review mode.
 
 ## `hardsub ai-review`
 
 ```
 hardsub ai-review (--pack DIR | --check)
   (--codex | --claude | --antigravity | --opencode)
-  [--model MODEL] [--batch-size 3] [--agent-timeout 900] [--workdir DIR]
+  [--review-mode selective|exhaustive] [--model MODEL]
+  [--batch-size 3] [--agent-timeout 900] [--workdir DIR]
 ```
 
 - The same provider options work on `movie`. Choose exactly one reviewer via
@@ -95,6 +98,11 @@ hardsub ai-review (--pack DIR | --check)
   alias for `--claude`. The Antigravity CLI executable is `agy`.
 - `--check` sends a synthetic image to test the configured model and sign-in.
   `--pack` starts or resumes a blind pack without starting OCR.
+- `--review-mode selective` is the default for new automatic runs. The AI
+  visually checks flagged occurrences and every extra candidate. Missing deep
+  evidence or an unusable frame audit sends all IDs for review. Both modes
+  proofread the complete text. The manual `review` and `reveal` commands still
+  require a first reading for every ID.
 - `--model` selects a CLI-specific model. The client default applies when omitted.
 - `--batch-size` accepts 1 through 8 IDs per visual request. `--agent-timeout`
   is a positive per-request timeout in seconds.

@@ -1,6 +1,6 @@
 # Automatic English subtitle review
 
-Run the OCR pipeline and visual review from one Terminal command on macOS. Choose **one** signed-in CLI. The three OCR readers and the AI reviewer have separate roles. PaddleOCR reads every decoded frame. Deep refinement compares additional readings. The selected agent reads screenshots for subtitle occurrences and extra candidates.
+Run the OCR pipeline and visual review from one Terminal command on macOS. Choose **one** signed-in CLI. PaddleOCR reads every decoded frame. Deep refinement compares additional readings. **Selective review is the default.** The AI reads flagged screenshots and proofreads all dialogue.
 
 ## Choose a reviewer
 
@@ -17,6 +17,30 @@ Omit `--tesseract` to use the default PaddleOCR and Apple Vision pair. An existi
 
 **Privacy and usage.** The OCR runs locally. Selecting an AI reviewer authorizes its configured client and model to process the selected screenshots, boundary panels, OCR readings after reveal and subtitle text. A hosted model can receive and retain those data, consume quota or incur charges. A full-picture crop can include the entire scene. The wrapper stages the batch images in a temporary directory. It does not attach the MKV, give the agent the pack directory or bypass CLI permissions. Existing client configuration, tools, hooks and provider policies still apply. Use `movie` without any AI option to stop at the local pack.
 
+## Which images go to the AI?
+
+The same default applies to `movie` with a reviewer and to `ai-review --pack`. The launcher logs the number of selected IDs. Open `REVIEW.md` after completion to see why each occurrence was selected and which ones kept their OCR text without an AI image reading.
+
+| What the local checks find | Image review |
+|---|---|
+| High-confidence, exact PaddleOCR and Apple Vision agreement with no alerts | Keep the original text locally |
+| A missing primary reading or a mismatch on the original or a processed variant, including line crops | Inspect |
+| A PaddleOCR text box scores below 0.90 on any frame of the occurrence, or its score is invalid | Inspect |
+| Suspicious spacing, punctuation, replacement characters or unbalanced quotes | Inspect |
+| Timing alerts, conflicting color or spacing proposals, possible missing lines and extra C candidates | Inspect the candidate and any overlapping cue |
+| Only Tesseract disagrees | Keep the same decision as without Tesseract |
+| Full text proofreading flags a previously accepted cue | Reopen the original images |
+
+The 0.90 cutoff is a conservative screening choice. It does not measure the probability that the subtitle is correct. Two engines can make the same mistake. A difficult movie can still trigger checks on most or all cues. Keep the original `.frames.jsonl` beside the raw SRT. A missing or inconsistent frame audit, or a pack without deep verification, triggers a logged review of all images.
+
+For an independent image reading of every occurrence and candidate, choose exhaustive review when starting the job.
+
+```bash
+./scripts/hardsub.sh movie --tesseract --codex --review-mode exhaustive
+```
+
+Changing the image review mode leaves per-frame OCR, candidate generation, timestamps and the full text check unchanged. The manual workflow still requires checking every image.
+
 ## Test a model first
 
 The following example makes a small, real request using only a synthetic verification image. Replace the reviewer flag with the one from the table if needed. No movie is required.
@@ -32,9 +56,9 @@ By default the CLI chooses the model. Use `--model` to specify a vision-capable 
 1. The launcher probes the selected file. It stops on unreadable video or a text subtitle track. With a reviewer selected it checks image input and authentication before long-running OCR.
 2. The normal [Accurate and deep workflow](DEEP-REVIEW.md) prepares an English blind pack. The original and visual SRTs stay unchanged.
 3. Each batch starts a fresh CLI process. The first pass receives only occurrence IDs, timings, images and literal transcription instructions. No OCR predictions are in the first prompt. Each temporary PNG has a random number above the original pixels. The response must return every number and every ID. These checks detect missing attachments and incomplete replies. They cannot prove careful reading of every character.
-4. Only after every first reading passes validation does the wrapper populate `transcription.json` and run the reveal step. The second pass revisits all images with the primary readings, original text and proposals. Tesseract is available only in a further pass for uncertain items. It never votes or causes a recheck by itself.
+4. Once all selected first readings pass validation, the wrapper populates `transcription.json` and runs the reveal step. The separate `ocr_only` list identifies IDs without an initial AI transcription. These rows have a null first reading in `comparison.json`. The second pass revisits the selected images with the primary readings, original text and proposals. Tesseract is available only in a further pass for uncertain items. It never votes or causes a recheck by itself.
 5. Python assembles the reviewed subtitle file using the original half-open time intervals. It keeps one-frame cues and blank gaps. Matching, adjoining or overlapping readings coalesce. A missed candidate can restore a cue at its recorded interval. Conflicting overlaps or uncertain readings stop publication. The agent cannot create arbitrary timestamps.
-6. The wrapper runs English lint, split and proofread in a staging folder. The reviewer reads the numbered dialogue in batches of up to 60 entries with neighboring context. Findings trigger a fresh visual check. A conflicting reading blocks publication. Proofreading cannot rewrite the dialogue.
+6. The wrapper runs English lint, split and proofread in a staging folder. The reviewer reads the complete numbered dialogue in batches of up to 60 entries with neighboring context. Findings trigger a fresh visual check. A previously skipped image gets a blind reading first. A conflicting reading blocks publication. Proofreading cannot rewrite the dialogue.
 7. Look in `review/<movie>.deep/` for `<movie>.reviewed.srt`, `REVIEW.md`, `<movie>.reviewed.proofread.md` and the diagnostic files. The reviewed SRT is published last. Check the reports for source decisions and retained irregularities.
 
 The default batch size is three IDs, each with a main screenshot and a context image when available. `--batch-size 1` is useful for large frames or limited model context. `--agent-timeout 900` controls seconds per CLI invocation. Extraction retains its separate stall watchdog. The AI step has no overall time limit.
@@ -49,7 +73,7 @@ After signing back in or waiting for the quota to reset, select the same movie a
 
 The launcher also prints a shell-quoted `ai-review --pack` command with the actual directory, model and options. Copy that line to resume a specific pack, including after a custom crop. The standalone command can start on an untouched English blind pack produced by `review`.
 
-The wrapper records validated batches atomically in `.ai-review/state.json` inside the pack. A failed batch is uncommitted. A restart can use a smaller batch size. A change of reviewer must be explicit and only applies to remaining work. There is no automatic provider switching or background retry loop. Resume covers AI review after pack creation. It cannot restore an interrupted initial extraction or deep OCR pass.
+The wrapper records the mode, selected IDs, reasons and validated batches atomically in `.ai-review/state.json` inside the pack. A failed batch is uncommitted. A restart can use a smaller batch size. Resume keeps the saved mode, including exhaustive review for runs started before selective review was available. Use a fresh pack to change modes. A change of reviewer must be explicit and only applies to remaining work. There is no automatic provider switching or background retry loop. Resume covers AI review after pack creation. It cannot restore an interrupted initial extraction or deep OCR pass.
 
 - **Missing CLI or permission error** — Run the client's own sign-in flow, check image support and rerun `ai-review --check` with that provider. Antigravity needs permission to read the staged task and PNG files. Avoid disabling approval checks globally.
 - **Unresolved reading** — Inspect `.ai-review/needs-review.md`. Resuming revisits unresolved IDs and repeats diagnostics if needed. When evidence remains ambiguous, use the manual comparison instructions and document the uncertainty. Do not treat staging files as final output.

@@ -1,6 +1,6 @@
 # Deep review on Apple Silicon
 
-Use this workflow for English subtitles burned into a movie. PaddleOCR reads every decoded frame in Accurate mode. Deep refinement uses five visual checks across the entire selected area and runs the requested readers on multiple images per occurrence and candidate. Codex then transcribes the pictures before comparing its readings with OCR.
+Use this workflow for English subtitles burned into a movie. PaddleOCR reads every decoded frame in Accurate mode. Deep refinement uses five visual checks across the entire selected area and runs the requested readers on multiple images per occurrence and candidate. Automatic review selects screenshots for the AI. Manual review covers every occurrence and candidate.
 
 ## Install
 
@@ -62,7 +62,9 @@ For unattended processing, add `--codex`, `--claude`, `--antigravity` or
 `--opencode` to the movie launcher. With a fresh pack from the individual
 commands, run `./scripts/hardsub.sh ai-review --pack "$pack" --codex` with
 the desired flag. This can send screenshots and dialogue to your configured
-provider. Read [automatic review and recovery](AUTOMATIC-REVIEW.md) first.
+provider. The default is selective image review and complete text proofreading.
+Add `--review-mode exhaustive` to send every occurrence and candidate.
+Read [automatic review and recovery](AUTOMATIC-REVIEW.md) first.
 
 ## Review with Codex
 
