@@ -148,7 +148,7 @@ def window_map(intervals, times):
 
 
 def consolidate(frames, times, windows):
-    """Only vote on spacing inside visually stable runs. Keep other changes intact."""
+    """Generate review proposals only. Never use these votes to write the draft."""
     segments, checks = [], []
     variants = []
     previous = None
@@ -204,12 +204,13 @@ def consolidate(frames, times, windows):
     return segments, checks
 
 
-def verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor=None):
+def verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor=None, segments=None):
     y0, y1, x0, x1 = area
     total = len(timeline.stamps)
     started = last_log = time.monotonic()
     container, stream = accurate.open_video(video)
     count = 0
+    pos = 0
     try:
         with audit.open(encoding="utf-8") as rows:
             for i, frame in enumerate(container.decode(stream)):
@@ -224,6 +225,12 @@ def verified_frames(video, audit, area, timeline, fills, outline, tolerance, mon
                         or row["crop_sha256"] != hashlib.sha256(crop).hexdigest()
                         or row["lines"] != accurate.lines_from_records(row["ocr"])):
                     raise RuntimeError(f"Incorrect or missing Accurate audit at frame {i}")
+                if segments is not None:
+                    while pos < len(segments) and i >= segments[pos]["end_frame_exclusive"]:
+                        pos += 1
+                    active = segments[pos] if pos < len(segments) and i >= segments[pos]["start_frame"] else None
+                    if row["lines"] != (active["lines"] if active else []):
+                        raise RuntimeError(f"Frame audit disagrees with raw SRT at frame {i}")
                 mask = pixel_mask(crop, fills, outline, tolerance)
                 if monitor is not None:
                     monitor.observe(crop, mask)
@@ -244,8 +251,13 @@ def clean_readings(video, area, timeline, items, recognizer, fills, outline, tol
     """Use one high-contrast rendering per event as a second opinion only."""
     import cv2
     y0, y1, x0, x1 = area
-    selected = {(item["start_frame"] + item["end_frame_exclusive"]) // 2: item for item in items}
+    # A rejected line and a raw cue can have the same midpoint.
+    selected = {}
+    for item in items:
+        i = (item["start_frame"] + item["end_frame_exclusive"]) // 2
+        selected.setdefault(i, []).append(item)
     container, stream = accurate.open_video(video)
+    done = 0
     last_log = time.monotonic()
     try:
         for i, frame in enumerate(container.decode(stream)):
@@ -258,16 +270,31 @@ def clean_readings(video, area, timeline, items, recognizer, fills, outline, tol
             crop = frame.to_ndarray(format="bgr24")[y0:y1, x0:x1]
             mask = pixel_mask(crop, fills, outline, tolerance)
             lines, boxes = recognizer(cv2.cvtColor(255 - mask, cv2.COLOR_GRAY2BGR))
-            item = selected.pop(i)
-            item["clean_ocr"] = dict(frame=i, lines=lines, boxes=boxes,
-                                     disagrees=lines != item.get("lines", []))
+            for item in selected.pop(i):
+                done += 1
+                item["clean_ocr"] = dict(frame=i, lines=lines, boxes=boxes,
+                                         disagrees=lines != item.get("lines", []))
             if time.monotonic() - last_log >= 10 or not selected:
-                print(f"[refine] cleaned image OCR {len(items)-len(selected)}/{len(items)}")
+                print(f"[refine] cleaned image OCR {done}/{len(items)}")
                 last_log = time.monotonic()
         if selected:
             raise RuntimeError("Incomplete clean OCR pass")
     finally:
         container.close()
+
+
+def attach_boundary_alerts(segments, checks):
+    """Reuse the cue's own boundary sheet for a split without a pixel change."""
+    starts = {s["start_frame"]: s for s in segments}
+    extra = []
+    for check in checks:
+        segment = starts.get(check["start_frame"])
+        if (segment and not check["excluded"] and not check["windows"]
+                and check.get("issues") == ["draft boundary without visual change"]):
+            segment["boundary_alert"] = check
+        else:
+            extra.append(check)
+    return extra
 
 
 def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=False, force=False,
@@ -281,6 +308,7 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
     report = output.with_suffix(".json")
     if not force and (output.exists() or report.exists()):
         raise FileExistsError(f"Visual output already exists. Use --force to replace {output} and {report}")
+    raw = srt.read_bytes()
     meta = json.loads(srt.with_suffix(".hardsub.json").read_text(encoding="utf-8"))
     data = json.loads(srt.with_suffix(".accuracy.json").read_text(encoding="utf-8"))
     total = data["total_video_frames"]
@@ -299,6 +327,13 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
         raise RuntimeError("Movie and original Accurate timeline differ")
     times = [accurate.milliseconds(s.time - timeline.origin) for s in timeline.stamps]
     times.append(accurate.milliseconds(timeline.end - timeline.origin))
+    segments = data["segments"]
+    last = 0
+    for segment in segments:
+        a, b = segment["start_frame"], segment["end_frame_exclusive"]
+        if not (last <= a < b <= total and times[a] == segment["start_ms"] and times[b] == segment["end_ms"]):
+            raise ValueError("Invalid Accurate segment boundaries")
+        last = b
     monitor = signals.Monitor() if deep else None
     if deep:
         styles = signals.discover(video, audit, area, timeline)
@@ -306,10 +341,11 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
             fills = styles["fills"]
     intervals = search(workdir, video, meta, fills, outline)
     windows = window_map(intervals, times)
-    rows = verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor)
-    segments, checks = consolidate(rows, times, windows)
+    rows = verified_frames(video, audit, area, timeline, fills, outline, tolerance, monitor, segments)
+    proposals, checks = consolidate(rows, times, windows)
     if deep:
         verification = monitor.verify(segments, checks, times)
+        checks = attach_boundary_alerts(segments, checks)
     for check in checks:
         i = (check["start_frame"] + check["end_frame_exclusive"]) // 2
         check["frame"] = i
@@ -318,10 +354,12 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
                   video_size=video.stat().st_size, video_mtime_ns=video.stat().st_mtime_ns,
                   total_video_frames=total, verified_frames=total, source=str(srt.resolve()),
                   fills=fills, outline=outline, tolerance=tolerance, intervals=intervals,
-                  segments=segments, checks=checks)
+                  segments=segments, checks=checks, proposals=proposals,
+                  source_sha256=hashlib.sha256(raw).hexdigest(), proposal_policy="review-only")
     if deep:
         result.update(styles=styles, verification=verification)
-        evidence.analyze(workdir, video, timeline, result, monitor.signals, engines or readers.ENGINES)
+        selected = readers.PRIMARY if engines is None else engines
+        evidence.analyze(workdir, video, timeline, result, monitor.signals, selected)
     elif clean_ocr and (items := segments + [c for c in checks if c["visual_gap"]]):
         models = engine_dir(workdir) / "backend/models/V5"
         recognizer = accurate.ServerOCR(models, max(area[1]-area[0], area[3]-area[2]))
@@ -332,17 +370,19 @@ def refine(workdir, video, srt, fills, outline=None, tolerance=32, clean_ocr=Fal
     with tempfile.TemporaryDirectory(dir=srt.parent) as tmp:
         draft = Path(tmp) / output.name
         info = Path(tmp) / report.name
-        srtkit.write_srt(draft, [(r["start_ms"], r["end_ms"], r["lines"]) for r in segments])
+        if srt.read_bytes() != raw:
+            raise RuntimeError("Raw SRT changed during refinement")
+        draft.write_bytes(raw)
         result["draft_sha256"] = hashlib.sha256(draft.read_bytes()).hexdigest()
         info.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
         info.replace(report)
         draft.replace(output)
     if not segments:
-        print("[refine] WARNING empty draft. Check your colors, the raw SRT and all candidate images.")
+        print("[refine] WARNING empty raw SRT. Inspect all candidate images for possible omissions.")
     if not intervals:
         print("[refine] No VSF intervals. Spacing votes disabled, color exclusions still require review.")
     print(f"[refine] raw entries={len(data['segments'])} draft entries={len(segments)} "
-          f"review checks={len(checks)} visual gaps={sum(c['visual_gap'] for c in checks)}")
+          f"review-only proposals={len(proposals)} checks={len(checks)} visual gaps={sum(c['visual_gap'] for c in checks)}")
     print(f"[refine] review draft {output} with {report}")
     return result
 

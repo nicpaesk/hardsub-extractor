@@ -10,19 +10,23 @@ import urllib.request
 from . import accurate
 from .paths import engine_dir
 
-ENGINES = ("paddle", "vision", "tesseract")
+PRIMARY = ("paddle", "vision")
+ENGINES = (*PRIMARY, "tesseract")
 TESS_REF = "e12c65a915945e4c28e237a9b52bc4a8f39a0cec"
 TESS_SHA = "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba"
 
 
-def install(python, workdir, index=None, skip=False):
+def install(python, workdir, index=None, skip=False, tesseract=False):
     """Only setup downloads dependencies or weights. Runtime is offline."""
     if not skip:
         subprocess.run([str(python), "-m", "pip", "install", "--only-binary=:all:",
-                        "tesserocr==2.13.0", "pyobjc-framework-Vision",
+                        "pyobjc-framework-Vision", *(["tesserocr==2.13.0"] if tesseract else []),
                         *(["--index-url", index] if index else [])], check=True)
         freeze = subprocess.check_output([str(python), "-m", "pip", "freeze"])
         (workdir / "requirements-installed.txt").write_bytes(freeze)
+    if not tesseract:
+        subprocess.run([str(python), "-c", "import Vision"], check=True)
+        return
     subprocess.run([str(python), "-c", "import Vision, tesserocr; print(tesserocr.tesseract_version())"],
                    check=True)
     target = workdir / "tessdata/eng.traineddata"
@@ -72,7 +76,7 @@ def tesseract_reader(workdir, stack):
 
     path = workdir / "tessdata/eng.traineddata"
     if not path.is_file() or sha256(path.read_bytes()).hexdigest() != TESS_SHA:
-        raise RuntimeError("Missing or incorrect English model. Run setup --deep.")
+        raise RuntimeError("Missing or incorrect English model. Run setup --deep --tesseract.")
     api = stack.enter_context(tess.PyTessBaseAPI(path=str(path.parent), lang="eng",
                               oem=tess.OEM.LSTM_ONLY, psm=tess.PSM.SINGLE_BLOCK))
 
@@ -108,7 +112,8 @@ def readers(workdir, names, stack, limit):
         models["vision"] = dict(level="accurate", language="en-US", correction=False, device="OS managed")
     if "tesseract" in names:
         engines["tesseract"], version = tesseract_reader(workdir, stack)
-        models["tesseract"] = dict(version=version, language="eng", model=TESS_REF, device="cpu")
+        models["tesseract"] = dict(version=version, language="eng", model=TESS_REF, device="cpu",
+                                   role="advisory only")
     pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(engines)))
     print(f"[refine] concurrent OCR engines={models} fallback=disabled")
     return lambda image: parallel_read(pool, engines, image), models

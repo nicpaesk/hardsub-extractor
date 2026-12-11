@@ -145,7 +145,7 @@ def analyze(workdir, video, timeline, result, signals, names):
                     j = int(method[5:])-1
                     expected = expected[j:j+1]
                 for engine, lines in readings[method].items():
-                    if lines != expected:
+                    if engine in readers.PRIMARY and lines != expected:
                         differences.append(f"{method}/{engine}")
                 if method == "mask" and "paddle" in readings[method]:
                     lines = readings[method]["paddle"]

@@ -154,60 +154,139 @@ def bands(mask):
     return rows, ink
 
 
+# Minimum Dice overlap within a stable run. Edges and inter-frame
+# matches fluctuate more than solid lettering under compression.
+CHANNELS = dict(palette=0.97, unrestricted=0.94, grayscale=0.96, edges=0.90, temporal=0.90)
+
+
+def _contrast(image, threshold):
+    """Both light and dark strokes. Color differences survive equal luminance."""
+    import cv2
+    delta = cv2.absdiff(image, cv2.GaussianBlur(image, (11, 11), 3))
+    if delta.ndim == 3:
+        delta = delta.max(axis=2)
+    return cv2.threshold(delta, threshold, 255, cv2.THRESH_BINARY)[1]
+
+
+class _Track:
+    """Compare ink with both the preceding frame and the start of this run."""
+    def __init__(self, similarity):
+        self.count = 0
+        self.similarity = similarity
+        self.previous = self.anchor = None
+        self.runs = []
+
+    def step(self, mask, index):
+        import cv2
+        if index != self.count:
+            raise RuntimeError(f"Nonconsecutive visual pass at frame {index}")
+        rows, ink = bands(mask)
+        self.count += 1
+        # Disregard isolated speckles outside the horizontal bands.
+        start = 0
+        for a, b in rows:
+            ink[start:a] = 0
+            start = b
+        ink[start:] = 0
+
+        def changed(other):
+            size = cv2.countNonZero(ink) + cv2.countNonZero(other)
+            return 2 * cv2.countNonZero(ink & other) < self.similarity * size
+
+        cut = (self.previous is None or len(rows) != self.runs[-1]["lines"]
+               or bool(rows) and (changed(self.previous) or changed(self.anchor)))
+        if cut:
+            self.anchor = ink
+            self.runs.append(dict(start_frame=index, lines=len(rows)))
+        self.previous = ink
+        return rows, cut
+
+
 class Monitor:
-    """Observe every frame independently of OCR boxes, VSF and SRT text."""
+    """Compare five signals across the entire crop without consulting OCR or VSF."""
     def __init__(self):
         self.signals = []
-        self.previous = None
-        self.anchor = None
+        self.tracks = {name: _Track(threshold) for name, threshold in CHANNELS.items()}
+        self.pending = None
+        self.observations = []
 
     def observe(self, image, mask):
         import cv2
         import numpy as np
-        from .visual import similar_ink
-        rows, ink = bands(mask)
-        active = bool(rows)
-        cut = self.previous is None or bool(self.signals[-1].bands) != active
-        if active and not cut:
-            cut = not similar_ink(self.previous, ink) or not similar_ink(self.anchor, ink)
-        if cut:
-            self.anchor = ink
-        self.previous = ink
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        if active:
-            gray = np.vstack([gray[a:b] for a, b in rows])
+        # Only the first channel depends on the selected colors or outline.
+        masks = dict(palette=mask, unrestricted=_contrast(image, 68),
+                     grayscale=_contrast(gray, 54), edges=cv2.Canny(gray, 100, 225, L2gradient=True))
+        # Wait one frame so the first AND last frame of a stable caption
+        # can use an adjacent match. A singleton still has four spatial tests.
+        detail = masks["unrestricted"]
+        stable = np.zeros_like(gray)
+        if self.pending is not None:
+            previous, _, _, prev_detail, prev_stable = self.pending
+            same = cv2.inRange(cv2.absdiff(image, previous), (0, 0, 0), (12, 12, 12))
+            stable = detail & prev_detail & same
+            prev_stable |= stable
+            self._flush()
+        self.pending = image, gray, masks, detail, stable
+
+    def _flush(self):
+        import cv2
+        import numpy as np
+        _, gray, masks, _, masks_stable = self.pending
+        self.pending = None
+        masks["temporal"] = masks_stable
+        rows = {}
+        changes = []
+        for name, mask in masks.items():
+            rows[name], cut = self.tracks[name].step(mask, len(self.signals))
+            if cut:
+                changes.append(name)
+        # The widest coverage determines supplemental line crops only.
+        # Keep each channel's own line count and transitions for verification.
+        best = max(rows.values(), key=len)
+        if best:
+            gray = np.vstack([gray[a:b] for a, b in best])
         clarity = float(cv2.Laplacian(gray, cv2.CV_32F).var())
-        self.signals.append(Signal(rows, cut, clarity))
+        self.signals.append(Signal(best, bool(changes), clarity))
+        self.observations.append(({name: len(r) for name, r in rows.items()}, changes))
 
     def verify(self, segments, checks, times):
-        """Compare draft occupancy and transitions, including times with no VSF hit."""
+        """Compare every channel to raw cue occupancy and presentation boundaries."""
+        if self.pending is not None:
+            self._flush()
         count = len(self.signals)
-        if count != len(times)-1:
+        if count != len(times)-1 or any(track.count != count for track in self.tracks.values()):
             raise RuntimeError("Incomplete independent verification")
         boundaries = {i for s in segments for i in (s["start_frame"], s["end_frame_exclusive"])}
         pos = 0
         alerts = []
         for i, sig in enumerate(self.signals):
+            # All channels and the raw cue stay constant between these cuts.
+            # Keep onset and boundary flags attached to the whole stable run.
+            if not sig.cut and i not in boundaries:
+                if alerts and alerts[-1]["end_frame_exclusive"] == i:
+                    alerts[-1].update(end_frame_exclusive=i+1, end_ms=times[i+1])
+                continue
             while pos < len(segments) and i >= segments[pos]["end_frame_exclusive"]:
                 pos += 1
             cue = segments[pos] if pos < len(segments) and i >= segments[pos]["start_frame"] else None
             expected = len(cue["lines"]) if cue else 0
-            seen = len(sig.bands)
+            counts, changed = self.observations[i]
             issues = []
-            if seen != expected:
-                issues.append("extra visible line" if seen > expected else "fewer visible lines")
-            if i and sig.cut and i not in boundaries and (seen or self.signals[i-1].bands):
+            if any(n > expected for n in counts.values()):
+                issues.append("extra visible line")
+            # Absent persistence is inconclusive, especially for single-frame text.
+            if any(n < expected for name, n in counts.items() if name != "temporal"):
+                issues.append("fewer visible lines")
+            if i and sig.cut and i not in boundaries and cue:
                 issues.append("visual change inside interval")
             if i and not sig.cut and i in boundaries:
                 issues.append("draft boundary without visual change")
             if not issues:
                 continue
-            if (alerts and alerts[-1]["end_frame_exclusive"] == i and not sig.cut
-                    and alerts[-1]["issues"] == issues and i not in boundaries):
-                alerts[-1].update(end_frame_exclusive=i+1, end_ms=times[i+1])
-                continue
             alerts.append(dict(start_frame=i, end_frame_exclusive=i+1, start_ms=times[i],
-                               end_ms=times[i+1], issues=issues, observed_lines=seen,
+                               end_ms=times[i+1], issues=issues, observed_lines=len(sig.bands),
+                               channel_lines=counts, changed_channels=changed if i else [],
                                expected_lines=expected, excluded=[], visual_gap=not cue, windows=[]))
         by_span = {(c["start_frame"], c["end_frame_exclusive"]): c for c in checks}
         for alert in alerts:
@@ -215,9 +294,12 @@ class Monitor:
             if existing is None:
                 checks.append(alert)
             else:
-                for key in ("issues", "observed_lines", "expected_lines"):
+                for key in ("issues", "observed_lines", "expected_lines", "channel_lines", "changed_channels"):
                     existing[key] = alert[key]
         checks.sort(key=lambda c: c["start_frame"])
         cuts = [i for i, s in enumerate(self.signals) if i and s.cut]
-        print(f"[refine] independent check={count}/{count} transitions={len(cuts)} alerts={len(alerts)}")
-        return dict(checked_frames=count, transitions=cuts, alerts=len(alerts))
+        channels = {name: dict(checked_frames=track.count, runs=track.runs)
+                    for name, track in self.tracks.items()}
+        print(f"[refine] independent check={count}/{count} channels={','.join(channels)} "
+              f"transitions={len(cuts)} alerts={len(alerts)}")
+        return dict(checked_frames=count, transitions=cuts, alerts=len(alerts), channels=channels)
