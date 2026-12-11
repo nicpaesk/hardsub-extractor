@@ -4,7 +4,7 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-if [[ "${1:-}" == movie && -z "${HARDSUB_WORKDIR:-}" && -x "$HERE/../.hardsub/venv/bin/python" ]]; then
+if [[ ( "${1:-}" == movie || "${1:-}" == ai-review ) && -z "${HARDSUB_WORKDIR:-}" && -x "$HERE/../.hardsub/venv/bin/python" ]]; then
   export HARDSUB_WORKDIR="$(cd "$HERE/../.hardsub" && pwd)"
 fi
 WORKDIR="${HARDSUB_WORKDIR:-$HOME/.hardsub}"

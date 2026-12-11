@@ -77,9 +77,15 @@ def _answers(root, manifest):
     if (not isinstance(doc, dict) or doc.get("manifest_sha256") != _digest(root / "blind-manifest.json")
             or not isinstance(doc.get("items"), list)):
         raise ValueError("Transcription does not belong to this pack")
-    expected = {item["id"] for item in manifest["items"]}
+    return doc, validate_answers(doc["items"], {item["id"] for item in manifest["items"]})
+
+
+def validate_answers(items, expected):
+    """Check one automated batch or the whole manual transcription."""
+    if not isinstance(items, list):
+        raise ValueError("Expected an items array of transcriptions")
     answers = {}
-    for answer in doc["items"]:
+    for answer in items:
         if not isinstance(answer, dict) or not isinstance(answer.get("id"), str):
             raise ValueError("Every transcription needs an ID")
         key = answer["id"]
@@ -96,7 +102,7 @@ def _answers(root, manifest):
         answers[key] = answer
     if missing := expected - answers.keys():
         raise ValueError(f"Missing transcription for {min(missing)}")
-    return doc, answers
+    return answers
 
 
 def _compare(items, answers, entries, visual):
@@ -138,6 +144,17 @@ def _compare(items, answers, entries, visual):
     return comparisons, advisory
 
 
+def verify_inputs(root, manifest):
+    source = manifest["source"]
+    video, srt = Path(source["video"]), Path(source["srt"])
+    if sources(video, srt, source["report_sha256"]) != source:
+        raise ValueError("Movie, SRT or visual evidence changed since blind review")
+    for name, digest in manifest["files"].items():
+        if _digest(root / name) != digest:
+            raise ValueError(f"Review evidence changed since preparation: {name}")
+    return video, srt
+
+
 def reveal(pack, prompts_dir=None):
     """Validate all responses and evidence before publishing a comparison atomically."""
     from .review import _visual_report, _write_table
@@ -147,13 +164,7 @@ def reveal(pack, prompts_dir=None):
         raise FileExistsError("Already revealed. Continue with comparison/COMPARE.md or use a new pack.")
     manifest = _load(root / "blind-manifest.json")
     doc, answers = _answers(root, manifest)
-    source = manifest["source"]
-    video, srt = Path(source["video"]), Path(source["srt"])
-    if sources(video, srt, source["report_sha256"]) != source:
-        raise ValueError("Movie, SRT or visual evidence changed since blind review")
-    for name, digest in manifest["files"].items():
-        if _digest(root / name) != digest:
-            raise ValueError(f"Review evidence changed since preparation: {name}")
+    video, srt = verify_inputs(root, manifest)
     entries = parse_srt(srt)
     visual = _visual_report(video, srt)
     items = manifest["items"]
@@ -177,7 +188,7 @@ def reveal(pack, prompts_dir=None):
             _write(stage / "third-opinion.json", advisory)
         _write_table(stage / "entries.tsv", entries, [str(root / i["screenshot"]) for i in items], "en")
         shutil.copyfile(srt, stage / "original.srt")
-        if _digest(stage / "original.srt") != source["srt_sha256"]:
+        if _digest(stage / "original.srt") != manifest["source"]["srt_sha256"]:
             raise ValueError("Draft changed during reveal")
         prompt = _template(prompts_dir, "01-compare-en.md", VIDEO=video, ENTRY_COUNT=len(entries),
                            CHECK_COUNT=len(items)-len(entries), OUT_SRT=root / f"{video.stem}.reviewed.srt")

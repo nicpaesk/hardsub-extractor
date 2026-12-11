@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hardsublib import extract as extract_mod  # noqa: E402
 from hardsublib import review as review_mod  # noqa: E402
-from hardsublib import srtkit, engine, video  # noqa: E402
+from hardsublib import agent_cli, srtkit, engine, video  # noqa: E402
 from hardsublib.paths import (  # noqa: E402
     DEFAULT_WORKDIR,
     PathPolicyError,
@@ -339,7 +340,7 @@ def cmd_review(args) -> int:
     _log(f"  提示词    : {r['prompt']}")
     _log(f"  校对后输出: {r['out_srt']}")
     _log("")
-    _log("Open PROMPT.md in Codex and verify every subtitle occurrence against its screenshot.")
+    _log("For manual review, follow PROMPT.md and verify every occurrence against its screenshot.")
     return 0
 
 
@@ -363,7 +364,42 @@ def _run_movie_step(*argv) -> int:
     return main([str(arg) for arg in argv])
 
 
+def _reviewer(args):
+    reviewer = agent_cli.Reviewer(args.agent, args.model, args.agent_timeout)
+    _log(f"[ai-review] {args.agent} model={args.model or 'CLI default'}. "
+         "Selected screenshots and dialogue may be sent to its configured provider.")
+    return reviewer
+
+
+def _auto_review(args, pack, checked=None):
+    from hardsublib import agent_review
+    command = ["./scripts/hardsub.sh", "ai-review", "--pack", str(Path(pack).resolve()),
+               "--agent", args.agent, "--batch-size", str(args.batch_size),
+               "--agent-timeout", str(args.agent_timeout), "--workdir", str(_workdir(args))]
+    if args.model:
+        command.extend(["--model", args.model])
+    _log(f"[ai-review] Resume without repeating OCR with {shlex.join(command)}")
+    try:
+        agent_review.run(pack, checked or _reviewer(args), args.batch_size, _run_movie_step,
+                         log=_log, checked=checked is not None)
+    except (agent_cli.AgentError, ValueError, OSError, KeyboardInterrupt):
+        _log(f"[ai-review] Stopped. Resume command: {shlex.join(command)}")
+        raise
+    return 0
+
+
+def cmd_ai_review(args):
+    if args.check:
+        _reviewer(args).check()
+        _log("[ai-review] Image check passed.")
+        return 0
+    return _auto_review(args, args.pack)
+
+
 def cmd_movie(args) -> int:
+    if not args.agent and (args.model or args.resume):
+        _log("Choose an AI reviewer to use --model or --resume.")
+        return 2
     workdir = _workdir(args)
     if sys.platform != "darwin":
         _log("The movie launcher uses macOS deep refinement.")
@@ -386,12 +422,23 @@ def cmd_movie(args) -> int:
     output = Path.cwd() / "output"
     draft = output / f"{movie.stem}.srt"
     pack = Path.cwd() / "review" / f"{movie.stem}.deep"
+    if args.resume:
+        manifest = pack / "blind-manifest.json"
+        if not manifest.is_file() or Path(json.loads(manifest.read_text())["source"]["video"]) != movie.resolve():
+            _log(f"No matching review pack for this movie at {pack}.")
+            return 1
+        return _auto_review(args, pack)
     if pack.exists() and (not pack.is_dir() or any(pack.iterdir())):
         _log(f"Existing review work at {pack}. Use a fresh output directory with the individual commands.")
         return 1
     if draft.with_suffix(".visual.srt").exists() or draft.with_suffix(".visual.json").exists():
         _log(f"Visual output already exists for {movie.stem}. Check the existing results before rerunning.")
         return 1
+    reviewer = None
+    if args.agent:
+        reviewer = _reviewer(args)
+        _log("[ai-review] Checking CLI authentication and vision on a generated image before OCR.")
+        reviewer.check()
     engines = ["--engines", "paddle,vision,tesseract"] if args.tesseract else []
     steps = [
         ("extract", str(movie), "--lang", "en", "--mode", "accurate", "--area-frac", "0 1 0 1", "--out", output),
@@ -403,6 +450,8 @@ def cmd_movie(args) -> int:
         if rc:
             _log(f"Stopped at {step[0]} (exit {rc}).")
             return rc
+    if reviewer:
+        return _auto_review(args, pack, reviewer)
     _log(f"Open this prompt in a fresh Codex conversation: {pack / 'PROMPT.md'}")
     return 0
 
@@ -525,6 +574,20 @@ def cmd_lint(args) -> int:
 # 参数解析
 # --------------------------------------------------------------------------- #
 
+def _add_reviewer(sp, required=False):
+    agents = sp.add_mutually_exclusive_group(required=required)
+    agents.add_argument("--agent", choices=tuple(agent_cli.PROGRAMS), help="Use one installed vision-capable CLI")
+    for provider, binary in agent_cli.PROGRAMS.items():
+        flags = ["--" + provider]
+        if provider == "claude":
+            flags.append("--claude-code")
+        agents.add_argument(*flags, action="store_const", const=provider, dest="agent",
+                            help=f"Run {binary} for automatic English review")
+    sp.add_argument("--model", help="Model accepted by the selected CLI, e.g. provider/model for OpenCode")
+    sp.add_argument("--batch-size", type=int, choices=range(1, 9), default=3, help="Occurrence or candidate IDs per visual request")
+    sp.add_argument("--agent-timeout", type=int, default=900, help="Seconds per AI request, default 900")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="hardsub",
@@ -556,7 +619,17 @@ def build_parser() -> argparse.ArgumentParser:
     add_workdir(sp)
     sp.add_argument("video", nargs="?", help="Omit to open the macOS file picker")
     sp.add_argument("--tesseract", action="store_true", help="Add optional Tesseract to PaddleOCR and Vision")
+    _add_reviewer(sp)
+    sp.add_argument("--resume", action="store_true", help="Continue AI review from the selected movie's pack")
     sp.set_defaults(func=cmd_movie)
+
+    sp = sub.add_parser("ai-review", help="Start or resume automatic English review without repeating OCR")
+    add_workdir(sp)
+    _add_reviewer(sp, required=True)
+    job = sp.add_mutually_exclusive_group(required=True)
+    job.add_argument("--pack", help="Path to a blind English review pack")
+    job.add_argument("--check", action="store_true", help="Check authentication and image input on a synthetic code")
+    sp.set_defaults(func=cmd_ai_review)
 
     sp = sub.add_parser("probe", help="探测视频：分辨率/帧率/时长/是否已带字幕轨")
     sp.add_argument("videos", nargs="+")
@@ -664,8 +737,11 @@ def main(argv: list[str] | None = None) -> int:
     except PathPolicyError as exc:
         print(f"[路径不合规] {exc}", file=sys.stderr)
         return 2
+    except agent_cli.AgentError as exc:
+        print(f"AI review stopped: {exc}", file=sys.stderr)
+        return 1
     except (ValueError, OSError) as exc:
-        if args.func not in (cmd_movie, cmd_review, cmd_reveal):
+        if args.func not in (cmd_movie, cmd_review, cmd_reveal, cmd_ai_review):
             raise
         print(f"Error: {exc}", file=sys.stderr)
         return 2
