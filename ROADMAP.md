@@ -28,6 +28,12 @@ All six features below are available through [setup and refinement with `--deep`
 - [x] Compare five visual channels on every frame. Verify a missing yellow line when the selected palette contains only white.
 - [x] Require complete blind transcriptions before revealing OCR. Reject stale evidence and retain the independent reading for comparison.
 
+## Automatic review
+
+- [x] Launch one signed-in CLI for both visual passes and a diagnostic reading.
+- [x] Check vision support before OCR, validate image codes, checkpoint completed batches and resume after interruption.
+- [ ] Run authenticated end-to-end trials with Claude Code, Antigravity CLI and OpenCode. Codex has passed short synthetic trials.
+
 ## Remaining work
 
 - [x] Reproduce the CFR, VFR and moving-sign clips. Test injected omissions, timing shifts and a case where two recognizers agree on the wrong punctuation.

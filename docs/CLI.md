@@ -12,7 +12,8 @@ hardsub <command> [options]
 | Command | Purpose |
 |---|---|
 | `setup` | One-time bootstrap: fetch + patch the OCR engine, create the venv, install deps, write config |
-| `movie` | Select a movie on macOS, probe it and run English Accurate, deep refinement and blind review preparation |
+| `movie` | Select a movie on macOS, run English Accurate and deep refinement, then optionally start an AI reviewer |
+| `ai-review` | Check a CLI, start a blind English review or resume validated batches |
 | `probe` | Inspect a video: resolution, fps, duration, audio/subtitle streams, ASCII-path check |
 | `area` | Measure the burned-in subtitle band (`ymin ymax xmin xmax`) from sampled frames |
 | `extract` | Extract hard subtitles from one or more videos into SRT |
@@ -24,7 +25,7 @@ hardsub <command> [options]
 | `lint` | Structural + language sanity checks on an SRT |
 
 Use `HARDSUB_WORKDIR` to select the environment for the shell wrapper. The
-`setup`, `movie`, `area`, `extract`, `refine`, `review` and `reveal` commands also accept
+`setup`, `movie`, `ai-review`, `area`, `extract`, `refine`, `review` and `reveal` commands also accept
 `--workdir DIR`. Defaults depend on the platform.
 
 * Windows: `C:\hardsub`
@@ -60,6 +61,8 @@ See [Apple Silicon guide](APPLE-SILICON.md) for the tested installation and comm
 
 ```bash
 ./scripts/hardsub.sh movie [VIDEO] [--tesseract] [--workdir DIR]
+  [--codex | --claude | --antigravity | --opencode] [--model MODEL]
+  [--batch-size 3] [--agent-timeout 900] [--resume]
 ```
 
 Omit VIDEO for a macOS file picker. Cancelling leaves the movie and outputs untouched.
@@ -74,6 +77,29 @@ step fails. It runs `extract --lang en --mode accurate --area-frac "0 1 0 1"`,
 and `review/<movie>.deep/` in the current directory. Follow the printed
 `PROMPT.md` for both review stages. For an existing draft or different crop,
 use the individual commands instead.
+
+With a reviewer selected, run a generated image check before extraction, then
+start both review passes, lint, split and proofread. `--resume` requires a
+reviewer and a matching existing movie pack. It skips extraction and refinement.
+
+## `hardsub ai-review`
+
+```
+hardsub ai-review (--pack DIR | --check)
+  (--codex | --claude | --antigravity | --opencode)
+  [--model MODEL] [--batch-size 3] [--agent-timeout 900] [--workdir DIR]
+```
+
+- The same provider options work on `movie`. Choose exactly one reviewer via
+  a flag or `--agent codex|claude|antigravity|opencode`. `--claude-code` is an
+  alias for `--claude`. The Antigravity CLI executable is `agy`.
+- `--check` sends a synthetic image to test the configured model and sign-in.
+  `--pack` starts or resumes a blind pack without starting OCR.
+- `--model` selects a CLI-specific model. The client default applies when omitted.
+- `--batch-size` accepts 1 through 8 IDs per visual request. `--agent-timeout`
+  is a positive per-request timeout in seconds.
+- Selecting an AI client can send images and text to its configured provider.
+  See [automatic review](AUTOMATIC-REVIEW.md) for data handling, output and recovery.
 
 ## `hardsub probe`
 

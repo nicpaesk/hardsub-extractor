@@ -2,11 +2,11 @@
 
 Extract English subtitles burned into the picture of an MKV movie on Apple Silicon. Accurate mode runs local PP-OCRv5 server detection and recognition on every decoded frame, then builds a draft SRT from presentation timestamps. A review pack pairs each subtitle occurrence with its source image.
 
-[Deep review](docs/DEEP-REVIEW.md) · [Mac guide](docs/APPLE-SILICON.md) · [CLI reference](docs/CLI.md) · [Validation](docs/VALIDATION.md) · [Roadmap](ROADMAP.md) · [Bilingual guide](BILINGUAL.md) · [简体中文](README.zh-CN.md)
+[Automatic review](docs/AUTOMATIC-REVIEW.md) · [Deep review](docs/DEEP-REVIEW.md) · [Mac guide](docs/APPLE-SILICON.md) · [CLI reference](docs/CLI.md) · [Validation](docs/VALIDATION.md) · [Roadmap](ROADMAP.md) · [Bilingual guide](BILINGUAL.md) · [简体中文](README.zh-CN.md)
 
 This fork of [liuzhongze7/hardsub-extractor](https://github.com/liuzhongze7/hardsub-extractor) adds CPU support for exhaustive Accurate mode, variable-frame-rate timing, English-only review and an optional visual search. The original Fast, Auto and bilingual workflows remain available.
 
-**For the most thorough checks on a Mac**, use [deep review](docs/DEEP-REVIEW.md). Five visual checks cover every frame. PaddleOCR and Apple Vision run concurrently on multiple versions of each candidate image. Optional Tesseract readings stay separate. Codex transcribes the pictures before revealing OCR. All automated suggestions leave the original text and timing intact.
+**For the most thorough checks on a Mac**, use [deep review](docs/DEEP-REVIEW.md). Five visual checks cover every frame. PaddleOCR and Apple Vision run concurrently on multiple versions of each candidate image. Optional Tesseract readings stay separate. The selected reviewer transcribes the pictures before seeing OCR. The original SRT is preserved.
 
 ## Install on an Apple Silicon Mac
 
@@ -23,19 +23,20 @@ Setup downloads the pinned VSE engine and models, installs dependencies and test
 
 ## Extract and review a movie on macOS
 
-From the repository root, open the Mac file picker and choose a movie with burned-in English dialogue.
+For unattended review, install and sign in to a vision-capable CLI. From the repository root, choose **one** of the commands below and select your movie in the Mac file picker.
 
-```bash
-./scripts/hardsub.sh movie
-```
+| Reviewer | Command |
+|---|---|
+| Codex | `./scripts/hardsub.sh movie --codex` |
+| Claude Code | `./scripts/hardsub.sh movie --claude` |
+| Antigravity CLI | `./scripts/hardsub.sh movie --antigravity` |
+| OpenCode | `./scripts/hardsub.sh movie --opencode` |
 
-For all three readers, install with `setup --lang en --mode accurate --deep --tesseract` once and use this command instead.
+Add `--tesseract` to both setup and movie for the optional third OCR reader. To check a client without a movie, run `./scripts/hardsub.sh ai-review --codex --check` with your chosen flag. See [automatic review](docs/AUTOMATIC-REVIEW.md) for executable names, model selection, recovery and limits.
 
-```bash
-./scripts/hardsub.sh movie --tesseract
-```
+**Selecting a reviewer may send images and dialogue to its configured provider and consume quota.** For local pack preparation only, run `./scripts/hardsub.sh movie` without a reviewer flag.
 
-The launcher probes your selected movie, runs English Accurate over the full picture, performs deep refinement and prints the path to the blind review prompt. It stops on the first failure or when it finds a text subtitle track. [Inspect or extract an existing text track](docs/APPLE-SILICON.md#extract-a-movie) before considering OCR.
+The launcher probes your selected movie, runs English Accurate over the full picture, performs deep refinement and builds the blind review pack. An optional reviewer completes both visual passes and diagnostics. It stops on the first failure or when it finds a text subtitle track. [Inspect or extract an existing text track](docs/APPLE-SILICON.md#extract-a-movie) before considering OCR.
 
 Files go into `output/` and `review/` under your current directory. Use the printed pack path in the review steps below. The launcher uses the local `.hardsub` installation when available. An explicit `--workdir` or `HARDSUB_WORKDIR` takes priority.
 
@@ -43,7 +44,11 @@ For [individual commands](docs/DEEP-REVIEW.md#extract-and-prepare-the-pack), a s
 
 **Upgrading an existing run** — Keep the raw SRT and its audit files. Regenerate older visual reports using `refine --force` on the raw SRT. The visual SRT matches the raw bytes, including any fragmented OCR. The visual report holds color and spacing suggestions. Use an empty review directory for each run.
 
-### Finish the review
+### Results and resume
+
+The reviewed file appears in `review/<movie>.deep/<movie>.reviewed.srt` after verification. If interrupted during AI review, run `./scripts/hardsub.sh movie --codex --resume` with the selected reviewer and choose the same movie. The launcher also prints a resume command with the pack path filled in.
+
+### Finish a manual review
 
 Give a fresh Codex conversation the `PROMPT.md` path printed at the end of the run. Ask it to complete both stages and the diagnostic checks. Codex records exact visible lines for every occurrence and extra check in `transcription.json`. The prompt includes the exact `reveal` command for that pack.
 

@@ -17,6 +17,12 @@ material only. English entries preserve **all original English line breaks** and
 never require a Chinese line. The English procedure below takes precedence
 over the bilingual pack layout and prompts in later sections.
 
+When the user selects automatic review, use `movie` with one reviewer flag
+or resume the existing pack with `ai-review --pack`. See
+[automatic review](docs/AUTOMATIC-REVIEW.md). Never substitute a different
+provider or publish a staged file after an incomplete review. Otherwise follow
+the manual steps below.
+
 1. Run `review --lang en` with an empty output directory. In a fresh context,
    follow only its `PROMPT.md` before reveal. Inspect every E and C image, then
    fill in `transcription.json` with exact first readings. Do not look at the SRT,

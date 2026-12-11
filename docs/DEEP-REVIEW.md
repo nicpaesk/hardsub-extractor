@@ -56,9 +56,17 @@ For all three readers, add `--engines paddle,vision,tesseract` to **refine**. Th
 
 Skip extraction when the raw SRT and matching `.frames.jsonl`, `.accuracy.json` and `.hardsub.json` are available. Older visual drafts may have lost real text. Archive any visual files you want to keep, then regenerate them with `refine --force` using the **raw** SRT. The new `.visual.srt` is a byte-for-byte copy of the raw SRT. Both standard and deep refinement store suggested changes in `.visual.json`. Use a new empty review folder each time. Finish a review before replacing its source files.
 
+## Automatic review
+
+For unattended processing, add `--codex`, `--claude`, `--antigravity` or
+`--opencode` to the movie launcher. With a fresh pack from the individual
+commands, run `./scripts/hardsub.sh ai-review --pack "$pack" --codex` with
+the desired flag. This can send screenshots and dialogue to your configured
+provider. Read [automatic review and recovery](AUTOMATIC-REVIEW.md) first.
+
 ## Review with Codex
 
-Open a fresh Codex conversation in this repository. Give it only the pack's `PROMPT.md` and ask it to complete both passes. If the context has already seen the OCR, starting fresh helps prevent anchoring. The local commands prepare evidence and validate answers. They cannot ensure a person or agent looked at the pictures. They make no calls to an AI service. Sharing images with Codex is a separate review step.
+Open a fresh Codex conversation in this repository. Give it only the pack's `PROMPT.md` and ask it to complete both passes. If the context has already seen the OCR, starting fresh helps prevent anchoring. Without a reviewer flag the local commands prepare evidence and validate answers. They cannot ensure a person or agent looked at the pictures. They make no calls to an AI service. Sharing images with Codex is a separate review step.
 
 1. **Transcribe from pixels.** The pack has pictures labeled only with IDs and times. `E` marks a raw occurrence and `C` marks an additional check. Codex inspects every occurrence, even repeated phrases, and records the exact visible lines in `transcription.json`. Each item must be `visible`, `none` or `uncertain`. An uncertain answer needs a note. No predictions are in this initial pack. Keep outside logs, reports and subtitles closed.
 2. **Reveal.** After completing all items, Codex runs the following command using the actual pack path in the generated prompt.

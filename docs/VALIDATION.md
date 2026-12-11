@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**74 tests passed** across the baseline, visual refinement and deep review suites.
+**94 tests passed** across the baseline, visual refinement and deep review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -224,3 +224,33 @@ an independent AI reviewer's accuracy.
 
 These results apply to the generated images and settings. They cannot establish
 that every subtitle in a full-length movie will be detected or read correctly.
+
+## Automatic review
+
+The installed Codex CLI (0.177.1) was signed in with ChatGPT on the M1 Mac.
+The following trials made real model requests using generated material only.
+The CLI received fresh batches of original screenshots and boundary panels
+before OCR disclosure, then received the corresponding comparison evidence.
+
+| Trial | Images to review | Reviewed cues | Result |
+|---|---:|---:|---|
+| `movie --tesseract --codex` on a four-frame MKV | 1 occurrence | 1 | Exact “Hello, world!” at 40–120 ms |
+| `ai-review --codex` on the two-color VFR pack | 7 occurrences and 1 candidate | 7 | All lines, punctuation and 14 boundaries matched the fixture |
+
+The two-color pack required three blind batches, three comparison batches and
+a diagnostic reading, plus the generated vision check. The overlapping C item
+did not produce duplicate text. No timing shifts, omitted lines or lint problems
+were observed. Reopening the completed pack recognized the saved result.
+These tests do not establish full-length movie accuracy.
+
+The unit suite also launches simulated `codex`, `claude`, `agy` and `opencode`
+executables to check argument passing, image staging and response parsing.
+Claude Code, Antigravity CLI and OpenCode were absent on this Mac, so their
+authenticated image review remains unverified. Run the
+[synthetic image check](AUTOMATIC-REVIEW.md#test-a-model-first) for your
+installed client and model before committing to a long job.
+
+Regression tests include timeouts, missing clients, bad image codes,
+incomplete batches, quota failures, interruption during reveal, stale images,
+manual edits, conflicting time intervals and reinspection after proofreading.
+Checkpoint tests simulate interruption without consuming account quota.

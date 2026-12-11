@@ -5,6 +5,11 @@ concurrent local OCR engines and six-panel evidence sheets, use the
 [deep review workflow](DEEP-REVIEW.md). The basic workflow below also
 supports a manually selected color and a single supplemental OCR engine.
 
+For hands-off review, see [automatic review](AUTOMATIC-REVIEW.md). Select
+one signed-in client with `movie --codex`, `movie --claude`,
+`movie --antigravity` or `movie --opencode`. This can send screenshots
+and subtitle text to the configured provider.
+
 ## Set up the environment
 
 The commands below install into `.hardsub/`, which Git ignores. The tested Mac used native ARM64 Python 3.12.7, PaddlePaddle 3.3.1, PaddleOCR 3.4.1,
