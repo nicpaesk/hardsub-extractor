@@ -2,9 +2,11 @@
 
 Extract English subtitles burned into the picture of an MKV movie on Apple Silicon. Accurate mode runs local PP-OCRv5 server detection and recognition on every decoded frame, then builds a draft SRT from presentation timestamps. A review pack pairs each subtitle occurrence with its source image.
 
-[Mac guide](docs/APPLE-SILICON.md) · [CLI reference](docs/CLI.md) · [Validation](docs/VALIDATION.md) · [Roadmap](ROADMAP.md) · [Bilingual guide](BILINGUAL.md) · [简体中文](README.zh-CN.md)
+[Deep review](docs/DEEP-REVIEW.md) · [Mac guide](docs/APPLE-SILICON.md) · [CLI reference](docs/CLI.md) · [Validation](docs/VALIDATION.md) · [Roadmap](ROADMAP.md) · [Bilingual guide](BILINGUAL.md) · [简体中文](README.zh-CN.md)
 
 This fork of [liuzhongze7/hardsub-extractor](https://github.com/liuzhongze7/hardsub-extractor) adds CPU support for exhaustive Accurate mode, variable-frame-rate timing, English-only review and an optional visual search. The original Fast, Auto and bilingual workflows remain available.
+
+**For the most thorough checks on a Mac**, follow the [three-engine workflow](docs/DEEP-REVIEW.md). It checks every frame for unexplained visual changes and runs PaddleOCR, Apple Vision and Tesseract concurrently on multiple image versions per subtitle or suspected omission. Each review sheet shows the original boundary frames. You can run it on an existing Accurate audit.
 
 ## Install on an Apple Silicon Mac
 
@@ -84,6 +86,8 @@ Each cue ends at the first blank or changed frame. At EOF the decoder's final du
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 .hardsub/venv/bin/python tests/validate_accuracy.py --workdir .hardsub
 .hardsub/venv/bin/python tests/validate_visual.py --workdir .hardsub
+# On macOS with setup --deep, after validate_visual.py
+.hardsub/venv/bin/python tests/validate_deep.py --workdir .hardsub
 ```
 
 The integration checks use real local models and generated MKVs. See [recorded results and limits](docs/VALIDATION.md). Keep movies, review images, downloaded engines and local reports out of commits.

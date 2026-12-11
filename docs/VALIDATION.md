@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**42 tests passed** across the original suite and the visual extension.
+**53 tests passed** across the baseline, visual refinement and deep review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -160,3 +160,45 @@ include scene text. SRT quantizes rational frame times to milliseconds; source P
 remains in the audit. Unusable/missing final timing fails rather than being guessed.
 CoreML model conversion and output parity have not been validated. No claim of
 accuracy-neutral Apple GPU/Neural Engine acceleration is made.
+
+
+## Deep review with three engines
+
+The macOS test used the existing real Accurate outputs from `tests/validate_visual.py`.
+It rechecked each frame, generated independent visual signals and ran all
+three local engines concurrently on the variants of each candidate image.
+Use a normal macOS Terminal with access to Apple Vision.
+
+```bash
+export HARDSUB_WORKDIR="$PWD/.hardsub"
+./scripts/hardsub.sh setup --lang en --mode accurate --deep
+.hardsub/venv/bin/python tests/validate_visual.py --workdir .hardsub
+.hardsub/venv/bin/python tests/validate_deep.py --workdir .hardsub
+```
+
+Append `--verify-only` to the last command to check an existing set of results
+in `.hardsub/validation/deep/` without running the recognizers again.
+
+| Fixture | Frames verified | Internal visual transitions | Cues | Additional checks | Engine readings |
+|---|---:|---:|---:|---:|---:|
+| Station | 90 | 2 | 1 | 12 | 378 |
+| CFR | 16 | 11 | 7 | 0 | 213 |
+| VFR | 16 | 11 | 7 | 0 | 213 |
+
+The 15 visual draft cues matched the expected multiline text and all boundaries.
+The 24 internal transition indices matched the fixtures. The 12 supplemental
+checks cover differences in readings of an excluded orange sign. All 27
+evidence sheets were generated. No original audit or raw SRT changed.
+
+A reading counts one engine invocation for one image variant. The 804 readings
+include errors. On the VFR original image for entry 4, PaddleOCR returned
+`GO!`, Vision returned `GOI` and Tesseract returned `cle]]`. The output retained
+the original punctuation. On the station median, Vision read the line correctly
+while PaddleOCR lost spaces. The original source image remains authoritative.
+
+The unit suite also injects a missing second line, a missing one-frame subtitle,
+a late boundary and an omitted punctuation transition. Those four tests exercise
+the independent check without relying on VSF detections. A synchronization
+barrier checks that all configured engine tasks can run at once. These fixtures
+do not establish real-movie accuracy or guarantee that visual alerts cover every
+possible error.

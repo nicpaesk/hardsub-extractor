@@ -35,12 +35,13 @@ of the underlying OCR engine. `hardsub` checks this and refuses to run otherwise
 
 ```
 hardsub setup [--workdir DIR] [--python PATH] [--skip-deps] [--engine-version REF]
-              [--lang ch|en] [--mode fast|auto|accurate] [--pip-index URL] [--force]
+              [--lang ch|en] [--mode fast|auto|accurate] [--pip-index URL] [--force] [--deep]
 ```
 
 * `--python PATH` — interpreter used to create the venv. Default: auto-detect `python3.12`/`python`.
   Python **3.12+** is required.
 * `--skip-deps` — only fetch + patch engine layer and write config, do not touch pip.
+* `--deep` installs the optional macOS Vision bridge, native Tesseract and a checksum-verified English model. With `--skip-deps`, the Python packages must already exist.
 * `--force` — re-download engine layer even if present.
 
 The command is idempotent: re-running it repairs a broken install.
@@ -139,8 +140,9 @@ clipping unusual subtitle positions but includes scene text for review to remove
 ## `hardsub refine`
 
 ```
-hardsub refine --video VIDEO --srt ORIGINAL.srt --fill RRGGBB [--fill RRGGBB ...]
+hardsub refine --video VIDEO --srt ORIGINAL.srt [--fill RRGGBB ...]
                [--outline RRGGBB] [--tolerance 32] [--clean-ocr]
+               [--deep] [--engines paddle,vision,tesseract]
                [--stall-timeout 900] [--force]
 ```
 
@@ -149,6 +151,9 @@ original SRT beside its `.hardsub.json`, `.accuracy.json` and `.frames.jsonl`.
 The command checks frame coverage, PTS and pixel hashes against the source.
 It uses an isolated copy of the bundled VideoSubFinder CLI and settings.
 No global settings are changed. Failures abort the pass.
+
+* `--deep` enables [automatic style discovery, a frame-level pixel check and parallel OCR](DEEP-REVIEW.md). It includes cleaned OCR. Without this flag at least one `--fill` is required. Deep and standard refinement use the same output names.
+* `--engines` selects a comma-separated subset of `paddle,vision,tesseract` for deep refinement only. All three are required by default. The programs run concurrently for each image variant. There is no automatic engine substitution.
 
 * `--fill` accepts hex `EBEBEB`, decimal `235,235,235` or a quoted VideoSubFinder
   string such as `"RGB: r:235 g:235 b:235 L:235"`. Repeat for multiple colors.
@@ -195,6 +200,8 @@ directory is `<workdir>/review/<name>.visual`. The pack adds `visual.json`
 with evidence for each entry, plus C-numbered checks on the contact sheets for
 excluded text and possible misses. Checks use a representative frame of each
 candidate range. They can exist even if no SRT entry survived the color filter.
+For a deep report, `evidence/` contains a boundary sheet for each occurrence
+and check. `visual.json` links the sheets with the candidate readings.
 
 * `--at 0.8` — where inside each entry to grab the frame. `0.8` means 80% into the entry.
   This matters: burned-in videos often have a **scrolling caption** that overlaps the

@@ -34,6 +34,11 @@ C-numbered check against source pixels, including excluded lines and gaps.
 Cleaned OCR and spacing votes are suggestions. Verify uncertain boundaries
 against the source PTS. See `docs/CLI.md` and `docs/APPLE-SILICON.md`.
 
+For `refine --deep`, follow `docs/DEEP-REVIEW.md`. Inspect the boundary
+sheet for every event and check, with special attention to short captions,
+changes within a cue and missing second lines. A median or majority reading
+can be wrong. Use original screenshots and document unresolved differences.
+
 把视频里**烧录在画面上的硬字幕**（hardcoded / hardsub）OCR 成 SRT，
 再用 AI **对着画面逐条校对**，最后做一次语言层面的通畅性与逻辑检查。
 

@@ -1,5 +1,10 @@
 # English movie subtitles on Apple Silicon
 
+For automatic color selection, independent visual checks on every frame,
+concurrent local OCR engines and six-panel evidence sheets, use the
+[deep review workflow](DEEP-REVIEW.md). The basic workflow below also
+supports a manually selected color and a single supplemental OCR engine.
+
 ## Set up the environment
 
 The commands below install into `.hardsub/`, which Git ignores. The tested Mac used native ARM64 Python 3.12.7, PaddlePaddle 3.3.1, PaddleOCR 3.4.1,

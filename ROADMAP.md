@@ -8,22 +8,27 @@ The goal is faithful English transcription and frame-level timing with as little
 - [x] English review packs, verbatim transcription prompts and structural checks.
 - [x] Optional color-filtered VideoSubFinder search, spacing votes and cleaned-image OCR on macOS.
 
-## Next six improvements
+## Implemented in deep review
+
+All six features below are available through [setup and refinement with `--deep`](docs/DEEP-REVIEW.md). The [synthetic validation](docs/VALIDATION.md#deep-review-with-three-engines) is the first acceptance test. Evaluation on full-length movies remains open.
 
 | Priority | Feature | Acceptance check |
 |---|---|---|
 | 1 | Independent visual verification across the movie | Compare displayed subtitle lines and pixel changes with the SRT at every frame, including empty intervals. Flag missing second lines, early or late boundaries, one-frame omissions and changes inside one cue. |
-| 2 | Concurrent independent OCR | Run local PaddleOCR and Apple Vision together. Keep each engine's literal English reading and any failures. A disagreement requires visual review, even if a majority agrees. |
+| 2 | Concurrent independent OCR | Run local PaddleOCR, Apple Vision and Tesseract together. Keep each engine's literal English reading and any failures. A disagreement requires visual review, even if a majority agrees. |
 | 3 | Multiple image preparations | Compare the original with inverted grayscale, fill masks at different thresholds, outline-preserving cleanup, 2× and 3× enlargements and individual line crops. Test punctuation and difficult backgrounds. |
 | 4 | Temporal combination | Combine frames from the same stable display with a median and a pixel consistency check. Prevent blending across gaps, adjacent text changes and one-frame cues. |
 | 5 | Automatic style discovery | Learn likely fill and outline colors, vertical positions, letter height, alignment and line spacing. Keep alternate colors and positions eligible. Allow manual overrides. |
 | 6 | Boundary evidence sheets | Show the previous frame, first visible frame, clearest frame, temporal composite, last visible frame and following frame for each occurrence. Handle the first and last movie frame explicitly. |
 
-## Validation and follow-up
+## Remaining work
 
-- Keep the known-answer CFR, VFR and moving-sign clips reproducible. Add injected omissions, timing shifts and a case where two recognizers agree on the wrong punctuation.
-- Measure missed and extra cues, exact multiline matches, first and last frame errors, and the number of cases requiring human attention on diverse movie excerpts.
-- Evaluate other local OCR engines that can run unattended. Remote OCR and licensed desktop software require a separate integration decision. Keep source images local by default.
-- Investigate native acceleration only with verified device use and measured text and timing parity.
+- [x] Reproduce the CFR, VFR and moving-sign clips. Test injected omissions, timing shifts and a case where two recognizers agree on the wrong punctuation.
+- [ ] Expand coverage to fades, letterboxing, karaoke, mixed speaker colors, animated backgrounds and rare text positions.
+- [ ] Reduce duplicate alerts from moving scene text while protecting brief subtitles.
+- [ ] Add resumable long-running refinement with validated checkpoints.
+- [ ] Measure missed and extra cues, exact multiline matches, first and last frame errors, and the number of cases requiring human attention on diverse movie excerpts.
+- [ ] Evaluate other local OCR engines that can run unattended. Remote OCR and licensed desktop software require a separate integration decision. Keep source images local by default.
+- [ ] Investigate native acceleration only with verified device use and measured text and timing parity.
 
 See [validation](docs/VALIDATION.md) for the tested baseline and [the Mac guide](docs/APPLE-SILICON.md) for commands that are currently available.
