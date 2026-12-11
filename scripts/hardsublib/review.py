@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import os
 import csv
+import hashlib
 import json
 import shutil
+from fractions import Fraction
 from pathlib import Path
 
 from . import frames as frames_mod
@@ -64,6 +66,23 @@ def _prompt_template(prompts_dir: Path, language: str | None = None) -> str | No
     return None
 
 
+def _visual_report(video, srt):
+    path = Path(srt)
+    if not path.name.endswith(".visual.srt") or path.stem == Path(video).stem:
+        return None
+    info = path.with_suffix(".json")
+    if not info.is_file():
+        raise ValueError(f"Missing visual review evidence {info}")
+    data = json.loads(info.read_text(encoding="utf-8"))
+    stat = Path(video).stat()
+    if (data["status"] != "complete" or Path(data["video"]) != Path(video).resolve()
+            or data.get("video_size", stat.st_size) != stat.st_size
+            or data.get("video_mtime_ns", stat.st_mtime_ns) != stat.st_mtime_ns
+            or data["draft_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()):
+        raise ValueError("Visual report does not match the movie and draft. Run refine again.")
+    return data
+
+
 def build(
     workdir: Path,
     video: str,
@@ -83,10 +102,15 @@ def build(
         raise ValueError("--at must be >= 0 and < 1 (end timestamps are exclusive)")
     if per_sheet < 1 or width < 1 or sheet_width < 1:
         raise ValueError("Review image sizes and per-sheet count must be positive")
-    meta = _read_meta(video, srt)
+    visual = _visual_report(video, srt)
+    if visual and language == "ch":
+        raise ValueError("Visual drafts require English review")
+    checks = visual["checks"] if visual else []
+    meta = dict(area=visual["area"], language="en") if visual else _read_meta(video, srt)
     language = language or (meta or {}).get("language")
     name = os.path.splitext(os.path.basename(video))[0]
-    root = (Path(out_dir) if out_dir else (review_dir(workdir) / name)).resolve()
+    pack_name = Path(srt).stem if visual else name
+    root = (Path(out_dir) if out_dir else (review_dir(workdir) / pack_name)).resolve()
     fdir = root / "frames"
     sdir = root / "sheets"
     root.mkdir(parents=True, exist_ok=True)
@@ -96,7 +120,7 @@ def build(
         d.mkdir(parents=True, exist_ok=True)
 
     entries: list[Entry] = parse_srt(srt)
-    if not entries:
+    if not entries and not checks:
         return {"ok": False, "error": f"解析不到字幕条目：{srt}"}
 
     # 裁剪范围，优先级：显式 --y > extract 留下的 *.hardsub.json 里的字幕带 > 画面底部 1/3
@@ -131,9 +155,18 @@ def build(
     for i, e in enumerate(entries, 1):
         t = (e.start_ms + (e.end_ms - e.start_ms) * at) / 1000.0
         times.append(t)
-        labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {_short(e)}")
+        flag = ""
+        if visual and visual["segments"][i-1].get("clean_ocr", {}).get("disagrees"):
+            flag = "Check cleaned OCR  "
+        labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {flag}{_short(e)}")
         z, n = split_zh_en(e.lines, language)
         rows.append((i, _ms(e.start_ms), e.start_ms, e.end_ms, z, n))
+
+    for i, check in enumerate(checks, 1):
+        check["id"] = f"C{i:04d}"
+        reason = "Possible miss" if check["visual_gap"] else "Color exclusion"
+        labels.append(f"{check['id']}  {_ms(check['start_ms'])}  {reason}")
+        times.append(Fraction(check["time_exact"]))
 
     grab = frames_mod.grab_frames_pts if language == "en" or (meta or {}).get("mode") == "accurate" else frames_mod.grab_frames
     made = grab(
@@ -143,6 +176,18 @@ def build(
     log(f"  已抽帧 {len(made)}/{len(times)}")
     if len(made) != len(times):
         return {"ok": False, "error": "Incomplete review pack: at least one screenshot failed"}
+    if visual:
+        evidence = json.loads((root / "frames.json").read_text(encoding="utf-8"))
+        for i, check in enumerate(checks, len(entries)):
+            if evidence[i]["frame"] != check["frame"]:
+                raise RuntimeError(f"Wrong review frame for {check['id']}")
+            check["screenshot"] = made[i]
+        for i, segment in enumerate(visual["segments"]):
+            segment["entry"] = i + 1
+            segment["screenshot"] = made[i]
+        (root / "visual.json").write_text(json.dumps(visual, ensure_ascii=False, indent=2), encoding="utf-8")
+        log(f"  Additional visual checks={len(checks)} -> {root / 'visual.json'}")
+
     sheets = []
     if made:
         labels_for_sheets = labels[: len(made)]
@@ -182,6 +227,27 @@ def build(
         }
         for k, v in repl.items():
             text = text.replace(k, v)
+        if visual:
+            text += f"""
+
+## Required visual cross-checks
+
+Read `visual.json` in this pack. Verify every draft entry and **all
+{len(checks)} additional C-numbered checks** on the contact sheets. Record every
+check ID and its disposition in your report, including rejected scene text.
+Each check has a source screenshot, frame range and half-open times. A color
+exclusion can hide a real subtitle or a second line. A visual gap means that
+VideoSubFinder saw a candidate where no OCR text survived. Inspect the original
+pixels and the adjacent frames at each suspected boundary before restoring
+anything. Preserve genuine one-frame cues. Reconcile overlaps with existing
+entries and keep exact display times. Report any unresolved boundaries.
+
+Compare each segment with its spacing votes and any cleaned OCR disagreement.
+The image is authoritative. Never copy a vote, an excluded reading or a cleaned
+reading without visible evidence. VideoSubFinder times are approximate search
+hints only. Use source frame PTS for timing. No checks are needed for frames
+outside these entries and candidates unless resolving an ambiguity.
+"""
         prompt_path.write_text(text, encoding="utf-8")
         log(f"  已生成提示词 -> {prompt_path}")
     else:

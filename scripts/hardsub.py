@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -237,6 +238,29 @@ def cmd_extract(args) -> int:
 # review / split / lint
 # --------------------------------------------------------------------------- #
 
+def cmd_refine(args) -> int:
+    workdir = _workdir(args)
+    if sys.platform != "darwin" or not _require_ready(workdir):
+        _log("Refine requires the macOS installation with VideoSubFinder. Run setup on the Mac.")
+        return 2
+    if args.stall_timeout < 0:
+        _log("--stall-timeout must be nonnegative")
+        return 2
+    ensure_dirs(workdir)
+    opts = dict(workdir=str(workdir), video=os.path.abspath(args.video),
+                srt=os.path.abspath(args.srt), fills=args.fill, outline=args.outline,
+                tolerance=args.tolerance, clean_ocr=args.clean_ocr, force=args.force)
+    log_path = workdir / f"refine-{Path(args.srt).stem}.log"
+    _log(f"[refine] no-progress watchdog={args.stall_timeout}s log={log_path}")
+    command = [str(venv_python(workdir)), "-m", "hardsublib.visual", json.dumps(opts)]
+    rc, tail = extract_mod.run_watched(workdir, command, workdir, log_path, 0,
+                                       args.stall_timeout, _log)
+    if rc:
+        _log(f"Refine failed. See {log_path}\n{tail}")
+        return 1
+    return 0
+
+
 def cmd_review(args) -> int:
     workdir = _workdir(args)
     ensure_dirs(workdir)
@@ -429,6 +453,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stall-timeout", type=int, default=900, help="Kill process tree after this many seconds without log progress; 0 disables")
     sp.add_argument("--force", action="store_true", help="已存在 SRT 也重跑")
     sp.set_defaults(func=cmd_extract)
+
+    from hardsublib.visual import color
+    sp = sub.add_parser("refine", help="Cross-check English Accurate OCR with local macOS VideoSubFinder")
+    add_workdir(sp)
+    sp.add_argument("--video", required=True)
+    sp.add_argument("--srt", required=True, help="Original Accurate SRT with its audit files")
+    sp.add_argument("--fill", action="append", required=True, type=color,
+                    help="Subtitle color as RRGGBB, R,G,B or quoted VSF RGB. Repeat for more colors.")
+    sp.add_argument("--outline", type=color, help="Optional shared outline color in the same format")
+    sp.add_argument("--tolerance", type=int, default=32, help="Per-channel mask tolerance, 0 to 255")
+    sp.add_argument("--clean-ocr", action="store_true", help="Also OCR cleaned images for review")
+    sp.add_argument("--force", action="store_true", help="Replace the generated visual draft and report")
+    sp.add_argument("--stall-timeout", type=int, default=900, help="Seconds without progress, 0 disables")
+    sp.set_defaults(func=cmd_refine)
 
     sp = sub.add_parser("review", help="生成 AI 校对包（逐条抽帧 + 总览图 + 提示词）")
     add_workdir(sp)
