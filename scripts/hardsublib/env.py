@@ -24,9 +24,14 @@ def engine_env(workdir: Path, base: dict | None = None) -> dict:
     env = dict(base if base is not None else os.environ)
     up = str(engine_dir(workdir))
     existing = env.get("PYTHONPATH", "")
-    parts = [up] + [p for p in existing.split(os.pathsep) if p and p != up]
+    scripts = str(Path(__file__).resolve().parents[1])
+    parts = [up, scripts] + [p for p in existing.split(os.pathsep) if p and p not in (up, scripts)]
     env["PYTHONPATH"] = os.pathsep.join(parts)
     env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    env.setdefault("PADDLE_HOME", str(workdir / "cache/paddle"))
+    env.setdefault("PADDLE_PDX_CACHE_HOME", str(workdir / "cache/paddlex"))
+    env.setdefault("HF_HOME", str(workdir / "cache/huggingface"))
     env["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
     env["PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT"] = "False"
     # 线程数可被用户覆盖；默认留两个核心给系统

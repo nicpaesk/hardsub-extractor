@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 env/
+.hardsub/
 
 # 工作区产物（默认 C:\hardsub 或 ~/.hardsub，一般不在仓库里，保险起见还是忽略）
 stdin.txt

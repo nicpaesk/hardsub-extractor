@@ -37,7 +37,7 @@ def is_ascii_path(path: str | os.PathLike) -> bool:
 
 def check_workdir(path: str | os.PathLike) -> Path:
     """校验并返回工作目录。不满足硬约束时抛出 :class:`PathPolicyError`。"""
-    p = Path(path).expanduser()
+    p = Path(path).expanduser().resolve()
     s = str(p)
     if not is_ascii_path(s):
         raise PathPolicyError(

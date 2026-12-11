@@ -4,6 +4,17 @@
 set -euo pipefail
 
 WORKDIR="${HARDSUB_WORKDIR:-$HOME/.hardsub}"
+EXPECT_WORKDIR=0
+for ARG in "$@"; do
+  if [ "$EXPECT_WORKDIR" = 1 ]; then
+    WORKDIR="$ARG"
+    EXPECT_WORKDIR=0
+  elif [ "$ARG" = --workdir ]; then
+    EXPECT_WORKDIR=1
+  elif [[ "$ARG" == --workdir=* ]]; then
+    WORKDIR="${ARG#--workdir=}"
+  fi
+done
 PY="$WORKDIR/venv/bin/python"
 if [ ! -x "$PY" ]; then
   PY="$(command -v python3 || command -v python)"

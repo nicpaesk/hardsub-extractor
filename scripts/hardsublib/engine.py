@@ -24,7 +24,8 @@ from pathlib import Path
 from .paths import engine_dir, venv_python
 
 OWNER, REPO = "YaoFANGUK", "video-subtitle-extractor"
-DEFAULT_REF = "main"
+# Audited VSE 2.2.0. Unknown layouts fail patching rather than silently reverting.
+DEFAULT_REF = "49983ecd4e8f27bbaec0ed34039cabab8bae87c1"
 
 # (相对路径, 期望字节数) —— 期望大小来自仓库文件树，用于识别下载截断。
 # 体积可能随引擎更新而变化，因此只作为告警而非硬失败。
@@ -165,11 +166,12 @@ def fetch_file(dest_root: Path, path: str, expect: int, ref: str) -> tuple[bool,
 def fetch_manifest(workdir: Path, ref: str = DEFAULT_REF, log=print) -> tuple[int, int]:
     root = engine_dir(workdir)
     root.mkdir(parents=True, exist_ok=True)
-    total = sum(s for _, s in MANIFEST)
-    log(f"  下载引擎所需文件：{len(MANIFEST)} 个 / 约 {total/1048576:.0f} MB")
+    manifest = platform_manifest()
+    total = sum(s for _, s in manifest)
+    log(f"  下载引擎所需文件：{len(manifest)} 个 / 约 {total/1048576:.0f} MB")
     ok = skip = 0
     failed: list[str] = []
-    for i, (p, s) in enumerate(MANIFEST, 1):
+    for i, (p, s) in enumerate(manifest, 1):
         good, how = fetch_file(root, p, s, ref)
         if good:
             if how == "skip":
@@ -181,9 +183,28 @@ def fetch_manifest(workdir: Path, ref: str = DEFAULT_REF, log=print) -> tuple[in
         else:
             failed.append(p)
             log(f"    × {p}: {how}")
-        if i % 20 == 0 or i == len(MANIFEST):
-            log(f"    [{i}/{len(MANIFEST)}] 新增 {ok} / 已存在 {skip} / 失败 {len(failed)}")
+        if i % 20 == 0 or i == len(manifest):
+            log(f"    [{i}/{len(manifest)}] 新增 {ok} / 已存在 {skip} / 失败 {len(failed)}")
+    if not failed:
+        (root / "HARDSUB_UPSTREAM_REF").write_text(ref + "\n", encoding="utf-8")
     return ok + skip, len(failed)
+
+
+def platform_manifest() -> list[tuple[str, int]]:
+    files = [item for item in MANIFEST if os.name == "nt" or not item[0].startswith("backend/subfinder/")]
+    for kind, sizes in (("det", (402480, 87932887, 903)), ("rec", (325204, 84390117, 148345))):
+        for ext, size in zip(("json", "pdiparams", "yml"), sizes):
+            files.append((f"backend/models/V5/PP-OCRv5_server_{kind}_infer/inference.{ext}", size))
+    if sys.platform == "darwin":
+        files += [("backend/subfinder/macos/VideoSubFinderCli", 50996096),
+                  ("backend/subfinder/macos/settings/general.cfg", 3934)]
+        for lang, size in (("chn", 15856), ("eng", 16606), ("rus", 28394)):
+            files.append((f"backend/subfinder/macos/settings/Localization/{lang}/locale.cfg", size))
+    elif os.name != "nt":
+        files += [("backend/subfinder/linux/VideoSubFinderCli", 47121988),
+                  ("backend/subfinder/linux/VideoSubFinderCli.run", 127),
+                  ("backend/subfinder/linux/settings/general.cfg", 972)]
+    return files
 
 
 def git_clone(workdir: Path, ref: str = DEFAULT_REF, log=print) -> bool:
@@ -195,12 +216,22 @@ def git_clone(workdir: Path, ref: str = DEFAULT_REF, log=print) -> bool:
         f"https://ghfast.top/https://github.com/{OWNER}/{REPO}.git",
     ]:
         log(f"  尝试 git clone {url}")
-        proc = subprocess.run(
-            ["git", "-c", "http.version=HTTP/1.1", "clone", "--depth", "1",
-             "--branch", ref, url, str(dest)],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
+        # A pinned commit is not a branch: `clone --branch <sha>` cannot work.
+        # Fetch the selected ref directly, also supporting branches and tags.
+        if dest.exists():
+            shutil.rmtree(dest)
+        commands = [
+            ["git", "init", str(dest)],
+            ["git", "-C", str(dest), "remote", "add", "origin", url],
+            ["git", "-C", str(dest), "-c", "http.version=HTTP/1.1", "fetch", "--depth", "1", "origin", ref],
+            ["git", "-C", str(dest), "checkout", "--detach", "FETCH_HEAD"],
+        ]
+        for command in commands:
+            proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if proc.returncode:
+                break
         if proc.returncode == 0 and (dest / "backend" / "main.py").exists():
+            (dest / "HARDSUB_UPSTREAM_REF").write_text(ref + "\n", encoding="utf-8")
             return True
         log("    " + proc.stdout.decode("utf-8", "replace").strip().splitlines()[-1:][0]
             if proc.stdout else "    失败")
@@ -245,6 +276,57 @@ def patch_main(workdir: Path, log=print) -> bool:
     return False
 
 
+def patch_accurate(workdir: Path, log=print) -> bool:
+    """Install the audited exhaustive path, leaving Fast/Auto bodies untouched.
+
+    The early return deliberately bypasses VSE's queue, fuzzy merging, word
+    segmentation, minimum-one-second extension and frame/fps timestamp conversion.
+    """
+    import ast
+    import hashlib
+
+    path = engine_dir(workdir) / "backend/main.py"
+    src = path.read_text(encoding="utf-8")
+    original_hash = hashlib.sha256(src.encode()).hexdigest()
+    marker = "# HARDSUB_EXHAUSTIVE_V1"
+    run_hook = ("        " + marker + "\n"
+                "        if config.mode.value == 'accurate':\n"
+                "            self.extract_frame_by_det()\n"
+                "            self.isFinished = True\n"
+                "            self.update_progress(ocr=100, frame_extract=100, post=100)\n"
+                "            return\n")
+    det_hook = ("        " + marker + "\n"
+                "        if config.mode.value == 'accurate':\n"
+                "            from hardsublib.accurate import extract_vse\n"
+                "            return extract_vse(self)\n")
+    old_gate = "if self.hardware_accelerator.has_accelerator() and config.mode.value == 'accurate':"
+    old_detector = "self.sub_detector = SubtitleDetect()"
+    new_detector = "self.sub_detector = None if config.mode.value == 'accurate' else SubtitleDetect()"
+    if marker not in src:
+        if src.count(old_gate) != 1 or src.count(old_detector) != 1:
+            raise RuntimeError("Unsupported VSE layout: Accurate patch anchors differ. No fallback allowed.")
+        cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "SubtitleExtractor")
+        inserts = []
+        for name, hook in (("run", run_hook), ("extract_frame_by_det", det_hook)):
+            method = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == name)
+            first = method.body[0]
+            after_doc = isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str)
+            inserts.append((first.end_lineno if after_doc else first.lineno - 1, hook))
+        lines = src.splitlines(keepends=True)
+        for pos, hook in sorted(inserts, reverse=True):
+            lines.insert(pos, hook)
+        src = "".join(lines).replace(old_gate, "if config.mode.value == 'accurate':").replace(old_detector, new_detector)
+    if run_hook not in src or det_hook not in src or new_detector not in src or old_gate in src:
+        raise RuntimeError("Incomplete Accurate patch; refusing to run setup successfully.")
+    compile(src, str(path), "exec")
+    path.write_text(src, encoding="utf-8")
+    record = engine_dir(workdir) / "HARDSUB_PATCH.json"
+    if not record.exists():
+        record.write_text(json.dumps({"patch": "exhaustive-v1", "pre_patch_sha256": original_hash}, indent=2), encoding="utf-8")
+    log("  [patch] Accurate -> extract_frame_by_det on CPU; exhaustive PTS adapter installed (idempotent)")
+    return True
+
+
 CONFIG_TEMPLATE = {
     "Main": {
         "Language": "ch",
@@ -270,6 +352,9 @@ def write_config(workdir: Path, language: str = "ch", mode: str = "fast",
     cfg["Main"]["Language"] = language
     cfg["Main"]["Mode"] = mode
     cfg["Main"]["GenerateTxt"] = generate_txt
+    if mode == "accurate":
+        cfg["Main"].update(WordSegmentation=False, DropScore=0,
+                            ThresholdTextSimilarity=100, HardwareAcceleration=False)
     p = cfg_dir / "config.json"
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=4), encoding="utf-8")
     if log:
@@ -304,6 +389,16 @@ def install_deps(python: Path, workdir: Path, pip_index: str | None = None, log=
         if r2.returncode != 0:
             log("  依赖安装失败：\n" + r2.stdout.decode("utf-8", "replace")[-3000:])
             return False
+    own_req = Path(__file__).resolve().parents[2] / "requirements.txt"
+    r3 = subprocess.run([str(python), "-m", "pip", "install", "-r", str(own_req), *idx])
+    if r3.returncode:
+        return False
+    arch = subprocess.check_output([str(python), "-c", "import platform;print(platform.machine())"], text=True).strip()
+    log(f"  Runtime architecture: {arch}; Paddle inference backend: CPU")
+    if sys.platform == "darwin" and arch != "arm64":
+        raise RuntimeError("Apple Silicon requires a native ARM64 Python; refusing a Rosetta runtime.")
+    frozen = subprocess.check_output([str(python), "-m", "pip", "freeze"], text=True)
+    (workdir / "requirements-installed.txt").write_text(frozen, encoding="utf-8")
     return True
 
 
@@ -387,7 +482,7 @@ def is_ready(workdir: Path) -> bool:
 
 
 def smoke_test(workdir: Path, log=print) -> bool:
-    """确认能 import 引擎模块，并且模型路径解析正确。"""
+    """Verify native imports, model paths and a real OCR inference."""
     code = (
         "import sys,os;"
         "sys.path.insert(0,os.getcwd());"
@@ -398,8 +493,27 @@ def smoke_test(workdir: Path, log=print) -> bool:
         "print('LANG',config.language.value);"
         "print('MODE',config.mode.value);"
         "print('DET_OK',os.path.exists(mc.DET_MODEL_PATH or ''));"
-        "print('REC_OK',os.path.exists(mc.REC_MODEL_PATH or ''))"
+        "print('REC_OK',os.path.exists(mc.REC_MODEL_PATH or ''));"
     )
+    code += '''
+from PIL import Image, ImageDraw, ImageFont
+import numpy as np
+image = Image.new('RGB', (640, 130), (16, 20, 32))
+font = ImageFont.truetype('backend/tools/NotoSansCJK-Bold.otf', 38)
+ImageDraw.Draw(image).text((40, 35), 'Hello', font=font, fill='white')
+if config.mode.value == 'accurate':
+    from pathlib import Path
+    from hardsublib.accurate import ServerOCR
+    ocr = ServerOCR(Path('backend/models/V5').resolve(), 640)
+    lines, _ = ocr(np.asarray(image)[:, :, ::-1].copy())
+else:
+    from backend.tools.ocr import OcrRecogniser
+    _, rec = OcrRecogniser().predict(np.asarray(image)[:, :, ::-1].copy())
+    lines = [text for text, score in rec]
+print('OCR_TEXT', repr(lines))
+assert lines == ['Hello'], 'Real OCR smoke test failed'
+print('OCR_OK True')
+'''
     from .env import engine_env
 
     r = subprocess.run(
@@ -409,10 +523,10 @@ def smoke_test(workdir: Path, log=print) -> bool:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300,
     )
     out = r.stdout.decode("utf-8", "replace")
-    ok = "DET_OK True" in out and "REC_OK True" in out
+    ok = r.returncode == 0 and all(token in out for token in ("DET_OK True", "REC_OK True", "OCR_OK True"))
     log("  自检：" + ("通过" if ok else "失败"))
     for line in out.splitlines():
-        if line.startswith(("LANG", "MODE", "DET_OK", "REC_OK")):
+        if line.startswith(("LANG", "MODE", "DET_OK", "REC_OK", "OCR_", "[accurate]")):
             log("    " + line)
     if not ok:
         log(out[-2000:])

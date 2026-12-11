@@ -74,10 +74,11 @@ def cmd_setup(args) -> int:
             _log('请用 --python 指定，例如 --python "C:\\Python312\\python.exe"')
             return 2
 
-    if args.force or not (engine_dir(workdir) / "backend" / "main.py").exists():
+    missing = any(not (engine_dir(workdir) / name).is_file() for name, _ in engine.platform_manifest())
+    if args.force or missing:
         _log("[1/4] 获取 OCR 引擎…")
         got, failed = engine.fetch_manifest(workdir, ref=args.engine_version, log=_log)
-        if failed > 8:
+        if failed:
             _log(f"  文件下载失败较多（{failed} 个），改用 git clone 兜底…")
             if not engine.git_clone(workdir, ref=args.engine_version, log=_log):
                 _log("git clone 也失败了。请检查网络后重试。")
@@ -87,7 +88,9 @@ def cmd_setup(args) -> int:
         _log("[1/4] 引擎已存在，跳过下载（--force 可重下）")
 
     _log("[2/4] 修补引擎代码…")
-    engine.patch_main(workdir, log=_log)
+    if not engine.patch_main(workdir, log=_log):
+        return 3
+    engine.patch_accurate(workdir, log=_log)
 
     _log("[3/4] 准备 Python 环境…")
     py = venv_python(workdir)
@@ -187,7 +190,7 @@ def cmd_extract(args) -> int:
     ensure_dirs(workdir)
 
     area = extract_mod.parse_area(args.area) if args.area else None
-    frac = extract_mod.parse_area(args.area_frac) if args.area_frac else None
+    frac = args.area_frac
     if area and frac:
         _log("--area 与 --area-frac 只能用一个")
         return 2
@@ -207,7 +210,7 @@ def cmd_extract(args) -> int:
         r = extract_mod.extract_one(
             workdir, v, area=a, out_dir=args.out, language=args.lang, mode=args.mode,
             timeout=args.timeout, force=args.force, auto_area=args.auto_area,
-            samples=args.samples, log=_log,
+            samples=args.samples, log=_log, stall_timeout=args.stall_timeout,
         )
         results.append(r)
         if not r.get("ok"):
@@ -225,7 +228,7 @@ def cmd_extract(args) -> int:
             _log(f"  {r['name']}: {r.get('srt')}")
     if ok:
         _log("")
-        _log("下一步（可选但强烈建议）：准备 AI 校对材料")
+        _log("Required next step: visually verify every subtitle occurrence using a review pack.")
         _log(f'  hardsub review --video "{args.videos[0]}" --srt "{ok[0].get("srt")}"')
     return rc
 
@@ -408,21 +411,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--video", required=True)
     sp.add_argument("--samples", type=int, default=8)
     sp.add_argument("--save-frames", help="把采样帧存下来，便于人工确认")
-    sp.add_argument("--timeout", type=int, default=1800)
-    sp.add_argument("--json")
-    sp.set_defaults(func=cmd_area)
-
-    sp = sub.add_parser("extract", help="提取硬字幕")
-    add_workdir(sp)
-    sp.add_argument("videos", nargs="+")
-    sp.add_argument("--area", help='绝对像素区域，例如 "445 544 0 960"')
-    sp.add_argument("--area-frac", help='按比例指定区域，例如 "0.82 1.0 0 1"')
-    sp.add_argument("--auto-area", action="store_true", help="先自动测量字幕带再提取")
-    sp.add_argument("--samples", type=int, default=8, help="--auto-area 的采样帧数")
-    sp.add_argument("--out", help="输出目录（默认与视频同目录）")
-    sp.add_argument("--lang", default="ch", help="识别语言，ch = 简体中文+中英双语")
-    sp.add_argument("--mode", default="fast", choices=["fast", "auto", "accurate"])
-    sp.add_argument("--timeout", type=int, default=1800, help="单个视频的超时秒数")
+    sp.add_argument("--timeout", type=int, default=None, help="Total seconds: Accurate default 0 (unlimited); Fast/Auto 1800")
+    sp.add_argument("--stall-timeout", type=int, default=900, help="Kill process tree after this many seconds without log progress; 0 disables")
     sp.add_argument("--force", action="store_true", help="已存在 SRT 也重跑")
     sp.set_defaults(func=cmd_extract)
 
