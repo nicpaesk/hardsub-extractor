@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from . import blind, srtkit
+from . import blind, selection, srtkit
 from .agent_cli import AgentError
 
 
@@ -198,6 +198,15 @@ def _reinspect_findings(cues, items, details, decisions, state, visual_pass):
     if not flagged:
         return [], set()
     requested = [i for i in items if i["id"] in flagged]
+    # A previously accepted OCR line has never had an independent image reading.
+    # Get one in a fresh context before showing this reviewer the textual concern.
+    new = [i for i in requested if details[i["id"]]["blind"] is None]
+    if new:
+        state.setdefault("late_blind", {})
+        visual_pass("late_blind", new)
+        for item in new:
+            key = item["id"]
+            details[key]["blind"] = state["late_blind"][key]
     context = {k: dict(details[k], diagnostic=notes, previous_reading=decisions[k])
                for k, notes in flagged.items()}
     state.setdefault("reinspection", {})
@@ -212,8 +221,11 @@ def _reinspect_findings(cues, items, details, decisions, state, visual_pass):
     return notes, issues
 
 
-def _report(items, details, decisions, issues):
-    lines = ["# English visual review", ""]
+def _report(items, details, decisions, issues, state):
+    seen = state["blind"].keys() | state.get("late_blind", {}).keys()
+    lines = ["# English visual review", "", f"Mode: {state['mode']}. "
+             f"AI image readings: {len(seen)}/{len(items)}. "
+             f"OCR only: {len(items)-len(seen)}.", ""]
     if issues:
         lines += ["## Requires inspection", "", *issues, ""]
     lines += ["## Source decisions", ""]
@@ -222,8 +234,11 @@ def _report(items, details, decisions, issues):
         answer = decisions[key]
         original = json.dumps(details[key]["raw"], ensure_ascii=False)
         final = json.dumps(answer["lines"], ensure_ascii=False)
+        route = ", ".join(state["plan"][key]) or (
+            "flagged by proofreading" if key in seen else "OCR only")
         lines.append(f"- {key} {item['start_ms']}–{item['end_ms']} ms "
-                     f"({item['screenshot']}) {answer['status']} {original} → {final} — {answer['note']}")
+                     f"({item['screenshot']}) [{route}] {answer['status']} "
+                     f"{original} → {final} — {answer['note']}")
     return "\n".join(lines) + "\n"
 
 
@@ -271,7 +286,7 @@ def _publish(root, stage, draft, state, save, log, report, checks, count):
         f"-> {root / draft.name}")
 
 
-def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False):
+def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False, review_mode=None):
     """Resume from the last fully validated batch, with fresh contexts on every call."""
     root = Path(pack).expanduser().resolve()
     index = root / "blind-manifest.json"
@@ -292,15 +307,31 @@ def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False):
             raise AgentError("Transcription and review manifest differ.")
         if checkpoint.is_file():
             state = blind._load(checkpoint)
-            if state.get("manifest") != key or state.get("version") != 1:
+            if state.get("manifest") != key or state.get("version") not in (1, 2):
                 raise AgentError("Stale checkpoint. Keep this pack and create a fresh one.")
+            if state["version"] == 1:
+                # All runs from before selective review covered every ID.
+                state.update(version=2, mode="exhaustive", plan=selection.plan(manifest, "exhaustive"))
+            if review_mode and review_mode != state["mode"]:
+                raise AgentError(f"This pack uses {state['mode']} review. Resume without "
+                                 "--review-mode or create a fresh pack to change modes.")
         else:
             if comparison.exists() or any(row.get("status") != "pending" or row.get("lines")
                                           or row.get("note") for row in doc["items"]):
                 raise AgentError("This pack already has manual review work. Use a fresh blind pack.")
-            state = dict(version=1, manifest=key, initial=blind._digest(transcription),
+            state = dict(version=2, mode=review_mode or "selective", manifest=key, initial=blind._digest(transcription),
                          blind={}, decisions={}, advisory={}, diagnostics=[], batches=[])
         video, _ = _validate_pack(root, manifest)
+        if "plan" not in state:
+            state["plan"] = selection.plan(manifest, state["mode"])
+        plan = state["plan"]
+        selected = [item for item in items if plan[item["id"]]]
+        ocr_only = {key for key, reasons in plan.items() if not reasons}
+        log(f"[ai-review] mode={state['mode']} initial visual checks={len(selected)}/{len(items)} "
+            f"OCR only={len(ocr_only)}. Text diagnostics cover all subtitles.")
+        if state["mode"] == "selective" and not ocr_only:
+            reasons = sorted({reason for flags in plan.values() for reason in flags})
+            log("[ai-review] All items require images: " + ", ".join(reasons))
         name = video.stem
         if state.get("published"):
             for file, digest in state["published"].items():
@@ -332,17 +363,22 @@ def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False):
             if not state.get("ready"):
                 if comparison.exists() or blind._digest(transcription) != state["initial"]:
                     raise AgentError("Manual review changes detected. Keeping your work.")
-                visual_pass("blind", items)
+                visual_pass("blind", selected)
                 state["ready"] = True
                 save()
             # Recover even if interrupted between the transcription and reveal.
-            completed = dict(manifest_sha256=key, items=[state["blind"][i["id"]] for i in items])
+            completed = dict(manifest_sha256=key, items=[state["blind"][i["id"]] for i in selected])
+            if ocr_only:
+                completed["ocr_only"] = sorted(ocr_only)
             if blind._digest(transcription) == state["initial"]:
                 _save(transcription, completed)
             if blind._load(transcription) != completed:
                 raise AgentError("The transcription changed outside this review.")
             if not comparison.exists():
-                blind.reveal(root)
+                if ocr_only:
+                    blind.reveal(root, ocr_only=ocr_only)
+                else:
+                    blind.reveal(root)
             if blind._load(comparison / "blind.json") != completed:
                 raise AgentError("Revealed evidence does not match the first reading.")
             state["revealed"] = {p.name: blind._digest(p) for p in comparison.iterdir() if p.is_file()}
@@ -357,20 +393,29 @@ def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False):
         # reading or apply an unsupported proofreading suggestion automatically.
         retry = state.pop("retry", [])
         if retry:
+            # A conflicting proofreading recheck must not revert to accepted OCR on retry.
+            state["promoted"] = sorted(set(state.get("promoted", [])) | (ocr_only & set(retry)))
             for stage in ("decisions", "advisory"):
                 for label in retry:
                     state[stage].pop(label, None)
             state.update(diagnostics=[], reinspection={})
             save()
-        visual_pass("decisions", items, details)
+        promoted = set(state.get("promoted", []))
+        for key in promoted:
+            details[key]["blind"] = state["late_blind"][key]
+        requested = [item for item in items if plan[item["id"]] or item["id"] in promoted]
+        visual_pass("decisions", requested, details)
         extra = comparison / "third-opinion.json"
         if "third-opinion.json" in state["revealed"]:
-            unsure = [i for i in items if state["decisions"][i["id"]]["status"] == "uncertain"]
+            unsure = [i for i in requested if state["decisions"][i["id"]]["status"] == "uncertain"]
             if unsure:
                 context = {i["id"]: dict(details[i["id"]], uncertainty=state["decisions"][i["id"]]["note"])
                            for i in unsure}
                 visual_pass("advisory", unsure, context, blind._load(extra))
-        decisions = state["decisions"] | state["advisory"]
+        accepted = {k: dict(id=k, status="visible", lines=details[k]["raw"],
+                            note="Original text kept. High PaddleOCR scores and matching Apple Vision readings.")
+                    for k in ocr_only - promoted}
+        decisions = accepted | state["decisions"] | state["advisory"]
         pending = set()
         cues, issues = _assemble(items, decisions, pending)
         if not issues:
@@ -380,7 +425,7 @@ def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False):
             if pending:
                 issues.append("Visual reinspection disagrees on " + ", ".join(sorted(pending)))
                 issues.extend(checks)
-        report = _report(items, details, decisions, issues)
+        report = _report(items, details, decisions, issues, state)
         if issues:
             state["retry"] = sorted(pending)
             save()

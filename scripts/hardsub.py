@@ -378,10 +378,12 @@ def _auto_review(args, pack, checked=None):
                "--agent-timeout", str(args.agent_timeout), "--workdir", str(_workdir(args))]
     if args.model:
         command.extend(["--model", args.model])
+    if args.review_mode:
+        command.extend(["--review-mode", args.review_mode])
     _log(f"[ai-review] Resume without repeating OCR with {shlex.join(command)}")
     try:
         agent_review.run(pack, checked or _reviewer(args), args.batch_size, _run_movie_step,
-                         log=_log, checked=checked is not None)
+                         log=_log, checked=checked is not None, review_mode=args.review_mode)
     except (agent_cli.AgentError, ValueError, OSError, KeyboardInterrupt):
         _log(f"[ai-review] Stopped. Resume command: {shlex.join(command)}")
         raise
@@ -397,8 +399,8 @@ def cmd_ai_review(args):
 
 
 def cmd_movie(args) -> int:
-    if not args.agent and (args.model or args.resume):
-        _log("Choose an AI reviewer to use --model or --resume.")
+    if not args.agent and (args.model or args.resume or args.review_mode):
+        _log("Choose an AI reviewer to use --model, --resume or --review-mode.")
         return 2
     workdir = _workdir(args)
     if sys.platform != "darwin":
@@ -584,6 +586,8 @@ def _add_reviewer(sp, required=False):
         agents.add_argument(*flags, action="store_const", const=provider, dest="agent",
                             help=f"Run {binary} for automatic English review")
     sp.add_argument("--model", help="Model accepted by the selected CLI, e.g. provider/model for OpenCode")
+    sp.add_argument("--review-mode", choices=("selective", "exhaustive"),
+                    help="Which screenshots to send to AI (default: selective, resume keeps the saved mode)")
     sp.add_argument("--batch-size", type=int, choices=range(1, 9), default=3, help="Occurrence or candidate IDs per visual request")
     sp.add_argument("--agent-timeout", type=int, default=900, help="Seconds per AI request, default 900")
 

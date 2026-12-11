@@ -72,12 +72,16 @@ def prepare(root, source, entries, checks, prompts_dir, at, band, workdir):
     return str(path)
 
 
-def _answers(root, manifest):
+def _answers(root, manifest, ocr_only):
     doc = _load(root / "transcription.json")
     if (not isinstance(doc, dict) or doc.get("manifest_sha256") != _digest(root / "blind-manifest.json")
             or not isinstance(doc.get("items"), list)):
         raise ValueError("Transcription does not belong to this pack")
-    return doc, validate_answers(doc["items"], {item["id"] for item in manifest["items"]})
+    expected = {item["id"] for item in manifest["items"]}
+    # The manual command cannot opt out by editing transcription.json.
+    if doc.get("ocr_only", []) != sorted(ocr_only) or not set(ocr_only) <= expected:
+        raise ValueError("Unexpected OCR-only IDs in transcription")
+    return doc, validate_answers(doc["items"], expected.difference(ocr_only))
 
 
 def validate_answers(items, expected):
@@ -112,14 +116,15 @@ def _compare(items, answers, entries, visual):
     comparisons, advisory = [], {}
     for i, (item, event) in enumerate(zip(items, events, strict=True)):
         key = item["id"]
-        answer = answers[key]
+        # A local routing pass and OCR-only rows have no independent reading.
+        answer = answers.get(key)
         raw = entries[i].lines if i < len(entries) else None
         reasons = []
-        if answer["status"] == "uncertain":
+        if answer and answer["status"] == "uncertain":
             reasons.append("uncertain transcription")
         if raw is None:
             reasons.append("additional visual check")
-        elif answer["lines"] != raw:
+        elif answer and answer["lines"] != raw:
             reasons.append("blind reading differs from raw")
         if event.get("boundary_alert"):
             reasons.append("check boundary")
@@ -155,7 +160,7 @@ def verify_inputs(root, manifest):
     return video, srt
 
 
-def reveal(pack, prompts_dir=None):
+def reveal(pack, prompts_dir=None, *, ocr_only=()):
     """Validate all responses and evidence before publishing a comparison atomically."""
     from .review import _visual_report, _write_table
     root = Path(pack).resolve()
@@ -163,7 +168,7 @@ def reveal(pack, prompts_dir=None):
     if target.exists():
         raise FileExistsError("Already revealed. Continue with comparison/COMPARE.md or use a new pack.")
     manifest = _load(root / "blind-manifest.json")
-    doc, answers = _answers(root, manifest)
+    doc, answers = _answers(root, manifest, ocr_only)
     video, srt = verify_inputs(root, manifest)
     entries = parse_srt(srt)
     visual = _visual_report(video, srt)
@@ -177,6 +182,8 @@ def reveal(pack, prompts_dir=None):
             if "evidence_sheet" in item:
                 event["evidence_sheet"] = str(root / item["evidence_sheet"])
     comparisons, advisory = _compare(items, answers, entries, visual)
+    if any(row["blind"] is None and row["recheck"] for row in comparisons):
+        raise ValueError("An OCR-only entry requires visual review")
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp) / "comparison"
         stage.mkdir()
