@@ -161,7 +161,11 @@ class AccuracyTests(unittest.TestCase):
         self.assertIn("Never rewrite", prompt)
         self.assertNotIn("{{", prompt)
         import csv
-        with Path(pack["tsv"]).open(newline="") as handle:
+        from synthetic import complete_transcription
+        self.assertNotIn("tsv", pack)
+        result = complete_transcription(pack["root"], [item[2] for item in truth])
+        self.assertEqual(result["recheck"], 0)
+        with Path(result["tsv"]).open(newline="") as handle:
             rows = list(csv.DictReader(handle, delimiter="\t"))
         self.assertEqual(rows[4]["english"], "Keep THIS line.\nAnd this one.")
         self.assertEqual(json.loads(rows[4]["lines_json"]), CAPTIONS[9])

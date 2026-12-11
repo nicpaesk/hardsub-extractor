@@ -5,49 +5,79 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from hardsublib import srtkit
-from hardsublib.readers import ENGINES
-from synthetic import CFR_PTS, VFR_PTS, expected
+from hardsublib.readers import ENGINES, PRIMARY
+from hardsublib.signals import CHANNELS
+from synthetic import CFR_PTS, VFR_PTS, expected, complete_transcription, CAPTIONS
 
 
-def validate(folder, name):
+def validate(folder, name, engines):
     report = json.loads((folder / f"{name}.visual.json").read_text())
     audit = json.loads((folder / f"{name}.accuracy.json").read_text())
     actual = [(e.start_ms, e.end_ms, e.lines) for e in srtkit.parse_srt(folder / f"{name}.visual.srt")]
     n = 90 if name == "station" else 16
     truth = ([(1360,3120,["Don't miss the last train."])] if name == "station"
-             else expected(VFR_PTS if name == "vfr" else CFR_PTS))
-    assert actual == truth, (actual, truth)
+             else expected(VFR_PTS if name != "cfr" else CFR_PTS))
+    assert (folder / f"{name}.visual.srt").read_bytes() == (folder / f"{name}.srt").read_bytes()
+    proposed = [(p["start_ms"], p["end_ms"], p["lines"]) for p in report["proposals"]]
+    if name != "station":
+        assert actual == truth, (actual, truth)
+    if name == "two-colors":
+        assert proposed[4] == (550, 670, ["Keep THIS line."])
+        assert report["checks"][0]["channel_lines"] == dict(
+            palette=1, unrestricted=2, grayscale=2, edges=2, temporal=2)
+    else:
+        assert proposed == truth, (proposed, truth)
     assert report["status"] == audit["status"] == "complete"
     assert report["verification"]["checked_frames"] == report["verified_frames"] == audit["processed_frames"] == n
-    assert report["verification"]["alerts"] == 0
-    assert set(report["ocr_models"]) == set(ENGINES)
+    channels = report["verification"]["channels"]
+    assert set(channels) == set(CHANNELS)
+    assert all(v["checked_frames"] == n for v in channels.values())
+    if name in ("vfr", "cfr"):
+        assert report["verification"]["alerts"] == 0
+    else:
+        assert report["verification"]["alerts"] > 0
+    assert set(report["ocr_models"]) == set(engines)
     assert report["styles"]["profiles"]
-    expected_cuts = [34,78] if name == "station" else [1,3,4,6,7,8,9,11,12,13,14]
+    expected_cuts = [8,26,34,46,64,78] if name == "station" else [1,3,4,6,7,8,9,11,12,13,14]
     assert report["verification"]["transitions"] == expected_cuts
     items = report["segments"] + report["checks"]
     total = 0
     for s in items:
         assert {"original","mask","inverted_gray","contrast","with_outline","scale_2x","scale_3x"} <= s["readings"].keys()
-        assert all(set(r) == set(ENGINES) for r in s["readings"].values())
+        assert all(set(r) == set(engines) for r in s["readings"].values())
+        assert not any(d.endswith("/tesseract") for d in s["disagreements"])
         p = s["evidence"]
         assert p["first"] <= p["clearest"] <= p["last"]
         assert p["after"] == (p["last"]+1 if p["last"]+1 < n else None)
         assert not any(min(p["median_frames"]) < cut <= max(p["median_frames"]) for cut in expected_cuts)
         total += sum(len(r) for r in s["readings"].values())
     if name == "station":
-        assert "temporal_median" in report["segments"][0]["readings"]
+        assert any("temporal_median" in s["readings"] for s in items)
     else:
         assert "line_2" in report["segments"][4]["readings"]
         assert "temporal_median" not in report["segments"][3]["readings"]
-    pack = folder / f"{name}-review"
-    meta = json.loads((pack/"visual.json").read_text())
-    assert len(meta["segments"]+meta["checks"]) == len(items)
-    for s in meta["segments"]+meta["checks"]:
-        assert Path(s["evidence_sheet"]).is_file()
+    pack = folder / (folder / f"{name}.pack").read_text()
+    meta = json.loads((pack/"blind-manifest.json").read_text())
+    assert len(meta["items"]) == len(items)
+    for s in meta["items"]:
+        assert (pack / s["evidence_sheet"]).is_file()
+    if not (pack/"comparison").exists():
+        assert not any((pack/f).exists() for f in ("entries.tsv", "original.srt", "visual.json"))
+        # Supply synthetic ground truth only to exercise the protocol.
+        def oracle(i):
+            if name == "station":
+                return truth[0][2] if 34 <= i < 78 else []
+            return CAPTIONS[i]
+        complete_transcription(pack, [oracle(s["frame"]) for s in meta["items"]])
+    assert (pack/"comparison/third-opinion.json").is_file() == ("tesseract" in engines)
+    assert (pack/"comparison/original.srt").read_bytes() == (folder/f"{name}.srt").read_bytes()
+    comparisons = json.loads((pack/"comparison/comparison.json").read_text())
+    assert len(comparisons) == len(items)
     print(f"PASS {name} {n} frames, {len(expected_cuts)} transitions, {len(items)} sheets, {total} readings")
 
 
@@ -55,23 +85,29 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workdir", required=True, type=Path)
     parser.add_argument("--verify-only", action="store_true", help="Check previously generated deep outputs")
+    parser.add_argument("--tesseract", action="store_true", help="Include the advisory third reader")
+    parser.add_argument("--fixture", choices=("station", "vfr", "cfr", "two-colors"))
     args = parser.parse_args()
+    engines = ENGINES if args.tesseract else PRIMARY
     workdir = args.workdir.resolve()
     source = workdir / "validation/visual"
-    target = workdir / "validation/deep"
+    target = workdir / "validation" / ("deep-three" if args.tesseract else "deep-pair")
     target.mkdir(exist_ok=True, parents=True)
-    for name in ("station", "vfr", "cfr"):
+    for name in ([args.fixture] if args.fixture else ("station", "vfr", "cfr", "two-colors")):
         if not args.verify_only:
             for ext in (".mkv", ".srt", ".accuracy.json", ".frames.jsonl", ".hardsub.json"):
                 shutil.copyfile(source/(name+ext), target/(name+ext))
             cmd = [sys.executable, ROOT/"scripts/hardsub.py"]
             params = ["--workdir", workdir, "--video", target/f"{name}.mkv", "--srt"]
-            subprocess.run([*cmd, "refine", *params, target/f"{name}.srt", "--deep", "--force"], check=True)
+            extra = ["--engines", ",".join(engines)] if args.tesseract else []
+            subprocess.run([*cmd, "refine", *params, target/f"{name}.srt", "--deep", "--force", *extra], check=True)
+            pack = Path(tempfile.mkdtemp(prefix=f"{name}-review-", dir=target))
             subprocess.run([*cmd, "review", *params, target/f"{name}.visual.srt",
-                            "--out", target/f"{name}-review", "--sheet-width", "960"], check=True)
+                            "--out", pack, "--sheet-width", "960"], check=True)
+            (target / f"{name}.pack").write_text(pack.name)
         for ext in (".srt", ".frames.jsonl", ".accuracy.json"):
             assert (source/(name+ext)).read_bytes() == (target/(name+ext)).read_bytes()
-        validate(target, name)
+        validate(target, name, engines)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ CFR_PTS = [i * 40 for i in range(len(CAPTIONS))]
 VFR_PTS = [0, 40, 100, 180, 220, 310, 350, 470, 510, 550, 630, 670, 750, 790, 900, 940]
 
 
-def make_video(path, pts=CFR_PTS, codec="ffv1"):
+def make_video(path, pts=CFR_PTS, codec="ffv1", second_fill="white"):
     import av
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
@@ -30,7 +30,8 @@ def make_video(path, pts=CFR_PTS, codec="ffv1"):
             # A changing non-text pixel outside the subtitle band verifies frame identity.
             draw.rectangle((0, 0, 7, 7), fill=(index, index, index))
             for row, text in enumerate(lines):
-                draw.text((320, 260 + 42*row), text, anchor="mt", font=font, fill="white", stroke_width=1)
+                draw.text((320, 260 + 42*row), text, anchor="mt", font=font,
+                          fill=second_fill if row else "white", stroke_width=1)
             frame = av.VideoFrame.from_ndarray(np.array(image), format="rgb24")
             frame.pts, frame.time_base = timestamp, Fraction(1, 1000)
             for packet in stream.encode(frame):
@@ -86,3 +87,15 @@ def make_station(path):
         for packet in stream.encode():
             out.mux(packet)
     return [(1360, 3120, [text])]
+
+
+def complete_transcription(folder, lines):
+    """Supply known answers for integration checks, with no automated review claim."""
+    import json
+    from hardsublib import blind
+    path = Path(folder) / "transcription.json"
+    doc = json.loads(path.read_text())
+    for item, text in zip(doc["items"], lines, strict=True):
+        item.update(status="visible" if text else "none", lines=text)
+    path.write_text(json.dumps(doc))
+    return blind.reveal(folder)

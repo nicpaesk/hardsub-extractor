@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from hardsublib import accurate, review, visual
 from hardsub import build_parser
-from synthetic import VFR_PTS, make_video
+from synthetic import VFR_PTS, make_video, complete_transcription
 
 
 class ColorTests(unittest.TestCase):
@@ -124,9 +124,12 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(pack["ok"])
         self.assertEqual(pack["entries"], 0)
         self.assertEqual(json.loads((out / "frames.json").read_text())[0]["pts"], 180)
-        check = json.loads((out / "visual.json").read_text())["checks"][0]
+        self.assertFalse((out / "visual.json").exists())
+        result = complete_transcription(out, [["Wait!"]])
+        self.assertEqual(result["recheck"], 1)
+        check = json.loads((out / "comparison/visual.json").read_text())["checks"][0]
         self.assertTrue(Path(check["screenshot"]).is_file())
-        self.assertIn("1 additional C-numbered", (out / "PROMPT.md").read_text())
+        self.assertIn("checks as well (1 total)", (out / "PROMPT.md").read_text())
         draft.write_text("changed")
         with self.assertRaisesRegex(ValueError, "does not match"):
             review.build(self.root, str(self.video), str(draft), str(out))
@@ -159,6 +162,25 @@ class AuditTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "VSF failed"):
             self.refine(force=True)
         self.assertEqual(report.read_bytes(), previous)
+
+    def test_legacy_or_stale_filtered_draft_cannot_start_blind_review(self):
+        self.refine()
+        draft = self.srt.with_suffix(".visual.srt")
+        report = draft.with_suffix(".json")
+        meta = json.loads(report.read_text())
+        del meta["proposal_policy"]
+        report.write_text(json.dumps(meta))
+        with self.assertRaisesRegex(ValueError, "filtered out text"):
+            review.build(self.root, self.video, draft, out_dir=self.root / "pack")
+
+    def test_reject_consistent_box_and_line_edit_that_disagrees_with_raw(self):
+        rows = [json.loads(row) for row in self.audit.read_text().splitlines()]
+        row = rows[3]
+        row["lines"] = ["Wrong"]
+        row["ocr"] = [dict(text="Wrong", score=1, polygon=[[10,5],[120,5],[120,33],[10,33]])]
+        self.audit.write_text("\n".join(json.dumps(r) for r in rows))
+        with self.assertRaisesRegex(RuntimeError, "disagrees with raw SRT at frame 3"):
+            self.refine()
 
     def test_incomplete_coverage_fails_before_search(self):
         path = self.srt.with_suffix(".accuracy.json")

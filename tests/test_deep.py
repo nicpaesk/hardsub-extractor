@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from hardsub import build_parser
 from hardsublib import accurate, evidence, readers, review, signals, visual
-from synthetic import CAPTIONS, VFR_PTS, make_video
+from synthetic import CAPTIONS, VFR_PTS, make_video, complete_transcription
 
 
 class EngineTests(unittest.TestCase):
@@ -44,6 +44,22 @@ class EngineTests(unittest.TestCase):
                                        "scale_2x", "scale_3x", "line_1", "line_2"})
         self.assertEqual(variants["scale_3x"].shape[1], 540)
         np.testing.assert_array_equal(image, original)
+
+    def test_equal_brightness_color_change_has_independent_support(self):
+        import cv2
+        background = np.full((100, 280, 3), (0, 0, 255), np.uint8)
+        text = background.copy()
+        cv2.putText(text, "Test", (50, 64), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 130, 0), 2)
+        self.assertTrue(np.all(cv2.cvtColor(text, cv2.COLOR_BGR2GRAY) == 76))
+        monitor = signals.Monitor()
+        for image in (background, text, text, background):
+            monitor.observe(image, np.zeros((100,280), np.uint8))
+        checks = []
+        monitor.verify([], checks, [0,40,80,120,160])
+        self.assertEqual(len(checks), 1)
+        self.assertEqual((checks[0]["start_ms"], checks[0]["end_ms"]), (40,120))
+        self.assertEqual(checks[0]["channel_lines"],
+                         dict(palette=0, unrestricted=1, grayscale=0, edges=0, temporal=1))
 
     def test_temporal_median_and_one_frame(self):
         a = np.zeros((89,30,3), np.uint8)
@@ -103,6 +119,11 @@ class MovieTests(unittest.TestCase):
         self.assertEqual(report["checked_frames"], 16)
         return report, checks
 
+    def test_incomplete_channel_coverage_fails(self):
+        self.monitor.tracks["edges"].count -= 1
+        with self.assertRaises(RuntimeError):
+            self.verify(self.cues)
+
     def test_correct_draft_has_no_spurious_checks(self):
         report, checks = self.verify(self.cues)
         self.assertEqual(checks, [])
@@ -127,6 +148,68 @@ class MovieTests(unittest.TestCase):
         self.assertEqual(checks[0]["start_ms"], 220)
         self.assertIn("visual change inside interval", checks[0]["issues"])
 
+    def test_optional_reader_alone_never_escalates(self):
+        def fake(image):
+            return {"paddle": ["GO!"], "vision": ["GO!"], "tesseract": ["G0I"]}
+
+        with patch.object(visual, "search", return_value=[]), patch.object(
+                readers, "readers", return_value=(fake, {})) as init:
+            result = visual.refine(self.root, self.video, self.srt, [], deep=True)
+        self.assertEqual(init.call_args.args[1], ("paddle", "vision"))
+        self.assertEqual(result["segments"][3]["disagreements"], [])
+        out = self.root / "pack"
+        review.build(self.root, str(self.video), str(self.srt.with_suffix(".visual.srt")), str(out))
+        complete_transcription(out, [c["lines"] for c in self.cues])
+        data = json.loads((out/"comparison/comparison.json").read_text())
+        self.assertEqual(data[3]["recheck"], [])
+        self.assertNotIn("G0I", (out/"comparison/visual.json").read_text())
+
+    def test_two_colors_preserved_even_if_palette_omits_second_line(self):
+        make_video(self.video, VFR_PTS, second_fill="#FFDC0F")
+        frames = iter(CAPTIONS)
+
+        def oracle(image):
+            lines = next(frames)
+            boxes = [dict(text=t, score=1, polygon=[[120,y],[500,y],[500,y+30],[120,y+30]])
+                     for t,y in zip(lines, (25,67))]
+            return lines, boxes
+
+        accurate.extract_video(self.video, self.srt, self.area, oracle, log=lambda *_: None)
+        raw = self.srt.read_bytes()
+        with patch.object(visual, "search", return_value=[]), patch.object(
+                readers, "readers", return_value=(lambda _: {"paddle": []}, {})):
+            result = visual.refine(self.root, self.video, self.srt, [], deep=True)
+        self.assertEqual(result["fills"], ["FFFFFF"])
+        self.assertEqual(raw, self.srt.with_suffix(".visual.srt").read_bytes())
+        self.assertEqual(result["segments"][4]["lines"], CAPTIONS[9])
+        self.assertEqual(result["proposals"][4]["lines"], CAPTIONS[9][:1])
+        self.assertEqual(result["checks"][0]["excluded"], CAPTIONS[9][1:])
+        self.assertEqual(result["checks"][0]["channel_lines"],
+                         dict(palette=1, unrestricted=2, grayscale=2, edges=2, temporal=2))
+        self.assertIn("line_2", result["segments"][4]["readings"])
+        # Simulate both OCR and palette missing line two.
+        self.monitor = signals.Monitor()
+        timeline = accurate.scan_video(self.video)
+        list(visual.verified_frames(self.video, self.srt.with_suffix(".frames.jsonl"), self.area,
+                                    timeline, ["FFFFFF"], None, 32, self.monitor))
+        self.cues[4]["lines"] = self.cues[4]["lines"][:1]
+        verification, checks = self.verify(self.cues)
+        self.assertEqual([(c["start_ms"], c["end_ms"]) for c in checks], [(550,670)])
+        self.assertIn("extra visible line", checks[0]["issues"])
+        for channel in verification["channels"].values():
+            self.assertEqual(channel["checked_frames"], 16)
+
+    def test_missing_one_frame_with_empty_mask_and_without_vsf(self):
+        self.monitor = signals.Monitor()
+        timeline = accurate.scan_video(self.video)
+        list(visual.verified_frames(self.video, self.srt.with_suffix(".frames.jsonl"), self.area,
+                                    timeline, ["00FF00"], None, 0, self.monitor))
+        _, checks = self.verify([])
+        check = next(c for c in checks if c["start_ms"] == 470)
+        self.assertEqual(check["end_ms"], 510)
+        self.assertEqual(check["channel_lines"]["palette"], 0)
+        self.assertEqual(check["channel_lines"]["unrestricted"], 1)
+
     def test_complete_run_and_no_majority_override(self):
         def fake(image):
             return {"paddle": ["GO!"], "vision": ["GOI"], "tesseract": ["GOI"]}
@@ -149,8 +232,13 @@ class MovieTests(unittest.TestCase):
                                 prompts_dir=ROOT / "prompts", log=lambda *_: None)
         self.assertTrue(response["ok"])
         self.assertEqual(len(list((out/"evidence").glob("*.png"))), 7)
-        self.assertIn("Independent checks", (out/"PROMPT.md").read_text())
-        data = json.loads((out/"visual.json").read_text())
+        self.assertFalse((out/"visual.json").exists())
+        self.assertNotIn("original/tesseract", result["segments"][3]["disagreements"])
+        complete_transcription(out, [c["lines"] for c in self.cues])
+        data = json.loads((out/"comparison/visual.json").read_text())
+        self.assertNotIn("tesseract", data["segments"][3]["readings"]["original"])
+        extra = json.loads((out/"comparison/third-opinion.json").read_text())
+        self.assertEqual(extra["E0004"]["original"], ["GOI"])
         self.assertTrue(Path(data["segments"][0]["evidence_sheet"]).is_file())
         self.assertEqual(data["segments"][3]["evidence"]["clearest"], 7)
         self.assertIsNone(data["segments"][-1]["evidence"]["after"])
