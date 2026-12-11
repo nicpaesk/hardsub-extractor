@@ -365,24 +365,34 @@ def _run_movie_step(*argv) -> int:
 
 
 def _reviewer(args):
-    reviewer = agent_cli.Reviewer(args.agent, args.model, args.agent_timeout)
-    _log(f"[ai-review] {args.agent} model={args.model or 'CLI default'}. "
+    reviewer = agent_cli.Reviewer(args.agent, args.model, args.agent_timeout, reasoning=args.reasoning)
+    _log(f"[ai-review] {args.agent} requested model={reviewer.identity['model']} "
+         f"reasoning={reviewer.identity['reasoning']}. "
          "Selected screenshots and dialogue may be sent to its configured provider.")
     return reviewer
 
 
 def _auto_review(args, pack, checked=None):
     from hardsublib import agent_review
+    if not checked and args.model is None:
+        saved = agent_review.saved_options(pack, args.agent)
+        if saved:
+            args.model = saved.get("model")
+            if args.reasoning is None:
+                args.reasoning = saved.get("reasoning")
+    reviewer = checked or _reviewer(args)
     command = ["./scripts/hardsub.sh", "ai-review", "--pack", str(Path(pack).resolve()),
                "--agent", args.agent, "--batch-size", str(args.batch_size),
                "--agent-timeout", str(args.agent_timeout), "--workdir", str(_workdir(args))]
     if args.model:
         command.extend(["--model", args.model])
+    if args.reasoning:
+        command.extend(["--reasoning", args.reasoning])
     if args.review_mode:
         command.extend(["--review-mode", args.review_mode])
     _log(f"[ai-review] Resume without repeating OCR with {shlex.join(command)}")
     try:
-        agent_review.run(pack, checked or _reviewer(args), args.batch_size, _run_movie_step,
+        agent_review.run(pack, reviewer, args.batch_size, _run_movie_step,
                          log=_log, checked=checked is not None, review_mode=args.review_mode)
     except (agent_cli.AgentError, ValueError, OSError, KeyboardInterrupt):
         _log(f"[ai-review] Stopped. Resume command: {shlex.join(command)}")
@@ -399,8 +409,8 @@ def cmd_ai_review(args):
 
 
 def cmd_movie(args) -> int:
-    if not args.agent and (args.model or args.resume or args.review_mode):
-        _log("Choose an AI reviewer to use --model, --resume or --review-mode.")
+    if not args.agent and (args.model is not None or args.reasoning is not None or args.resume or args.review_mode):
+        _log("Choose an AI reviewer to use --model, --reasoning, --resume or --review-mode.")
         return 2
     workdir = _workdir(args)
     if sys.platform != "darwin":
@@ -586,6 +596,9 @@ def _add_reviewer(sp, required=False):
         agents.add_argument(*flags, action="store_const", const=provider, dest="agent",
                             help=f"Run {binary} for automatic English review")
     sp.add_argument("--model", help="Model accepted by the selected CLI, e.g. provider/model for OpenCode")
+    sp.add_argument("--reasoning", "--reasoning-effort", "--effort", metavar="LEVEL",
+                    help="Model-specific effort (e.g. low, medium, high, xhigh) or OpenCode variant. "
+                         "Use default for the client's own setting.")
     sp.add_argument("--review-mode", choices=("selective", "exhaustive"),
                     help="Which screenshots to send to AI (default: selective, resume keeps the saved mode)")
     sp.add_argument("--batch-size", type=int, choices=range(1, 9), default=3, help="Occurrence or candidate IDs per visual request")

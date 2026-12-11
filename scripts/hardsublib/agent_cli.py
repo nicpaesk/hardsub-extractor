@@ -12,6 +12,12 @@ import subprocess
 import tempfile
 
 PROGRAMS = {"codex": "codex", "claude": "claude", "antigravity": "agy", "opencode": "opencode"}
+_COMMON_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_LEVELS = {
+    "codex": ("none", "minimal", *_COMMON_LEVELS, "ultra", "persistent"),
+    "claude": (*_COMMON_LEVELS, "ultracode"),
+    "antigravity": _COMMON_LEVELS,
+}
 
 
 class AgentError(Exception):
@@ -55,6 +61,8 @@ def _diagnosis(text):
         (r"quota|rate.?limit|usage limit|429|insufficient.*credit", "quota or rate limit reached"),
         (r"authenticat|not logged|unauthorized|sign in|login|401|api.key", "sign in to this CLI first"),
         (r"unknown (option|flag)|unexpected argument|unrecognized argument", "unsupported CLI version or flags"),
+        (r"invalid (?:reasoning|effort|variant)|(?:effort|variant).{0,80}(?:unsupported|not supported|invalid)",
+         "check the requested reasoning level for this model"),
         (r"permission|denied|forbidden", "permission denied"),
         (r"timeout|timed out|connection|network", "connection or timeout failure"),
         (r"model|image|vision", "check the selected model and its image support"),
@@ -65,20 +73,63 @@ def _diagnosis(text):
 
 
 class Reviewer:
-    def __init__(self, provider, model=None, timeout=900):
+    def __init__(self, provider, model=None, timeout=900, *, reasoning=None):
         self.provider = provider
-        self.model = model
         self.timeout = timeout
-        if timeout <= 0 or (model is not None and (not model.strip() or model.startswith("-"))):
+        if timeout <= 0 or (model is not None and (
+                not model or model != model.strip() or not model.isprintable() or model.startswith("-"))):
             raise AgentError("Use a positive --agent-timeout and a valid --model name.")
+        if provider == "opencode" and model and "#" in model:
+            model, variant = model.split("#", 1)
+            if reasoning is not None and reasoning != variant:
+                raise AgentError("Conflicting OpenCode #variant and --reasoning. Choose one variant.")
+            reasoning = variant
+        if reasoning == "default":
+            reasoning = None
+        if reasoning is not None:
+            if provider == "opencode":
+                if not model or not re.fullmatch(r"[^\s/#]+/[^\s#]+", model):
+                    raise AgentError("OpenCode --reasoning requires --model provider/model.")
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", reasoning):
+                    raise AgentError("Use an OpenCode variant name for --reasoning.")
+            elif reasoning not in _LEVELS[provider]:
+                raise AgentError(f"Invalid {provider} --reasoning. Choose default or " +
+                                 ", ".join(_LEVELS[provider]) + " if supported by your model.")
+        self.model = model
+        self.reasoning = reasoning
+        self._variant_flag = None
         program = PROGRAMS[provider]
         self.binary = shutil.which(program)
         if not self.binary:
             raise AgentError(f"Missing {provider} CLI. Install {program}, add it to PATH and sign in.")
-        self.identity = {"provider": provider, "model": model or "CLI default"}
+        self.identity = {"provider": provider, "model": model or "CLI default",
+                         "reasoning": reasoning or "CLI default"}
+
+    def _model_flags(self, folder):
+        flags = ["--model", self.model] if self.model else []
+        if not self.reasoning:
+            return flags
+        if self.provider == "codex":
+            return [*flags, "-c", f'model_reasoning_effort="{self.reasoning}"']
+        if self.provider != "opencode":
+            return [*flags, "--effort", self.reasoning]
+        # Older OpenCode releases expose a standalone --variant. Newer clients
+        # encode it in the model ID. Check once, without submitting a prompt.
+        if self._variant_flag is None:
+            try:
+                help_text = subprocess.run([self.binary, "run", "--help"], cwd=folder,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, text=True, errors="replace",
+                                           check=True, timeout=min(15, self.timeout)).stdout
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                raise AgentError("Cannot check OpenCode variant syntax. Run opencode run --help.") from exc
+            self._variant_flag = bool(re.search(r"--variant\b", help_text))
+        if self._variant_flag:
+            return [*flags, "--variant", self.reasoning]
+        return ["--model", f"{self.model}#{self.reasoning}"]
 
     def _command(self, names, prompt, folder):
-        flags = ["--model", self.model] if self.model else []
+        flags = self._model_flags(folder)
         if self.provider == "codex":
             images = [arg for name in names for arg in ("--image", name)]
             return [self.binary, "exec", "--ephemeral", "--skip-git-repo-check",

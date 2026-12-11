@@ -35,6 +35,21 @@ def _save(path, value):
         staged.replace(path)
 
 
+def saved_options(pack, provider):
+    """Keep the last requested model and effort only for the same pack and client."""
+    root = Path(pack).expanduser().resolve()
+    checkpoint = root / ".ai-review" / "state.json"
+    if checkpoint.parent.is_symlink() or not checkpoint.is_file():
+        return {}
+    state = blind._load(checkpoint)
+    saved = state.get("reviewer", {})
+    if (saved.get("provider") != provider
+            or state.get("manifest") != blind._digest(root / "blind-manifest.json")):
+        return {}
+    return {key: value for key, value in saved.items()
+            if key in ("model", "reasoning") and value != "CLI default"}
+
+
 @contextmanager
 def _lock(folder):
     try:
@@ -180,7 +195,7 @@ last entry numbers. Use [] for no findings. Only flag entries in the numbered ra
                        or not first <= f["index"] <= last or not isinstance(f.get("reason"), str)
                        or not f["reason"].strip() for f in findings)):
             raise AgentError(f"Invalid diagnostic response for subtitles {first}–{last}.")
-        reports.append(dict(first=first, last=last, findings=findings))
+        reports.append(dict(first=first, last=last, findings=findings, **reviewer.identity))
         save()
         log(f"[ai-review] diagnostic read {last}/{len(rows)}")
 
@@ -358,6 +373,7 @@ def run(pack, reviewer, batch_size, run_step, log=print, *, checked=False, revie
 
         if not checked:
             reviewer.check()
+        state["reviewer"] = reviewer.identity
         save()
         if not state.get("revealed"):
             if not state.get("ready"):
