@@ -6,7 +6,7 @@ Extract English subtitles burned into the picture of an MKV movie on Apple Silic
 
 This fork of [liuzhongze7/hardsub-extractor](https://github.com/liuzhongze7/hardsub-extractor) adds CPU support for exhaustive Accurate mode, variable-frame-rate timing, English-only review and an optional visual search. The original Fast, Auto and bilingual workflows remain available.
 
-**For the most thorough checks on a Mac**, follow the [three-engine workflow](docs/DEEP-REVIEW.md). It checks every frame for unexplained visual changes and runs PaddleOCR, Apple Vision and Tesseract concurrently on multiple image versions per subtitle or suspected omission. Each review sheet shows the original boundary frames. You can run it on an existing Accurate audit.
+**For the most thorough checks on a Mac**, use [deep review](docs/DEEP-REVIEW.md). Five visual checks cover every frame. PaddleOCR and Apple Vision run concurrently on multiple versions of each candidate image. Optional Tesseract readings stay separate. Codex transcribes the pictures before revealing OCR. All automated suggestions leave the original text and timing intact.
 
 ## Install on an Apple Silicon Mac
 
@@ -16,7 +16,7 @@ Use a native Python 3.12 or 3.13 interpreter. Keep the installation path free of
 git clone https://github.com/nicpaesk/hardsub-extractor.git
 cd hardsub-extractor
 export HARDSUB_WORKDIR="$PWD/.hardsub"
-./scripts/hardsub.sh setup --lang en --mode accurate
+./scripts/hardsub.sh setup --lang en --mode accurate --deep
 ```
 
 Setup downloads the pinned VSE engine and models, installs dependencies and tests real inference. The tested Paddle backend uses ARM64 CPU and FP32. Allow room for the environment, a staged movie copy, a frame audit and review images. In a new shell, set `HARDSUB_WORKDIR` again from the repository root.
@@ -37,27 +37,25 @@ If the desired English subtitles already exist as a text track, [extract that tr
 ```bash
 ./scripts/hardsub.sh extract "$movie" --lang en --mode accurate \
   --area-frac "0 1 0 1" --out "$PWD/output"
-./scripts/hardsub.sh review --video "$movie" --srt "$base.srt" --lang en --out "$pack"
-```
-
-The example scans the entire picture to cover unusual subtitle positions. If you know the complete subtitle band, a narrower crop reduces scene text. Accurate has no default overall time limit. Its watchdog terminates a stalled process group after 900 seconds without log activity.
-
-### Optional visual cross-check on macOS
-
-Use the original draft and its sidecars. Sample the center of a subtitle letter and replace the example RGB color. Repeat `--fill` for additional colors.
-
-```bash
-./scripts/hardsub.sh refine --video "$movie" --srt "$base.srt" \
-  --fill 235,235,235 --clean-ocr
-pack="$pack.visual"
+./scripts/hardsub.sh refine --video "$movie" --srt "$base.srt" --deep
 ./scripts/hardsub.sh review --video "$movie" --srt "$base.visual.srt" --lang en --out "$pack"
 ```
 
-The visual search can find scene text or miss short cues. The separate visual draft keeps source PTS. Inspect its extra checks for excluded lines or missing dialogue. [Learn how color filtering and spacing votes work](docs/APPLE-SILICON.md#cross-check-with-videosubfinder).
+The example scans the entire picture to cover unusual subtitle positions. A confirmed subtitle band reduces scene text. Accurate has no default overall time limit. Its watchdog terminates a stalled process group after 900 seconds without log activity.
+
+To include Tesseract, add `--tesseract` to setup and `--engines paddle,vision,tesseract` to refine. It can help inspect ambiguous characters. Its readings never change text or trigger a recheck. For the [basic workflow](docs/APPLE-SILICON.md), omit `--deep` from setup, skip refinement and use `"$base.srt"` for review.
+
+**Upgrading an existing run** — Keep the raw SRT and its audit files. Regenerate older visual reports using `refine --force` on the raw SRT. The visual SRT now matches the raw bytes, including any fragmented OCR. The visual report holds color and spacing suggestions. Use an empty review directory for each run.
 
 ### Finish the review
 
-Open `PROMPT.md` in the selected pack with Codex. Ask it to verify every occurrence and extra check against the images, preserve exact wording, capitalization, punctuation and line breaks, and report uncertain readings. The command creates review materials. It does not perform the visual review itself.
+Give a fresh Codex conversation only the generated `PROMPT.md`. Ask it to complete both stages and the diagnostic checks. Codex records exact visible lines for every occurrence and extra check in `transcription.json`. Then it runs the following command and follows `comparison/COMPARE.md`.
+
+```bash
+./scripts/hardsub.sh reveal --pack "$pack"
+```
+
+Reveal checks completeness and saves the first readings. Codex must inspect discrepancies against original and neighboring frames before writing a reviewed SRT. Preserve exact wording, capitalization, punctuation and line breaks. Report any uncertainty.
 
 After the verified file exists, run the following and follow the generated `PROOFREAD.md`.
 

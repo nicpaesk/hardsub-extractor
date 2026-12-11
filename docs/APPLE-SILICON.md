@@ -143,7 +143,7 @@ Use the **original** SRT and keep its three sidecars in the same folder.
    `235,235,235`. **Replace it with your movie's actual color.**
 3. If captions change color, add another `--fill` for each one. Try
    `--outline 101010` only for a consistent near-black outline. A wrong outline
-   can exclude real text. Start without it.
+   can produce a misleading suggestion. Start without it.
 
 Run from the repository root. Skip the `extract` command if you already have
 the original Accurate files in `output`.
@@ -166,29 +166,34 @@ base="$PWD/output/${name%.*}"
 
 Give Codex the generated `PROMPT.md`. The usual lint, split and proofread
 commands below apply to the reviewed SRT in this new directory. To retune
-colors, add `--force` to **refine** and regenerate the review pack. The original
+colors, add `--force` to **refine** and regenerate the pack in a fresh directory. The original
 SRT and every-frame audit remain available for comparison.
 
 ### How to interpret the visual draft
+
+Both standard and deep refinement copy the raw SRT byte for byte. All exclusions
+and spacing changes are proposals in the visual report. To migrate an older
+filtered draft, keep the raw SRT and its three sidecars, back up old reports
+and rerun refinement with `--force`. Use a new directory for the review.
 
 - Each color gets an independent search using the bundled ARM64 VideoSubFinder
   and FFmpeg. Its intervals are approximate. All output boundaries still come
   from the original frame PTS. The search can miss short cues. A missing VSF
   match alone never removes an OCR result.
 - The pass verifies every decoded frame against its original audit and tests
-  the colors inside each recognized box. It can remove a differently colored
-  sign while keeping dialogue on that same frame. The review pack surfaces
-  excluded readings as extra checks.
+  the colors inside each recognized box. It can propose excluding a differently
+  colored sign while keeping dialogue on that same frame. Check each suggestion
+  against the pixels. A second subtitle line can have a different color.
 - Within a visual interval, a spacing vote requires matching case, punctuation,
   line breaks and all characters except ordinary spaces. The matching color
   pixels inside the boxes must also overlap the first frame's mask by at least
   97% (Dice coefficient). Only an exact reading supported by more than half
-  the frames wins. Ties keep the original sequence. Blank frames interrupt
+  the frames becomes the suggested wording. Ties keep the original sequence. Blank frames interrupt
   voting. A real spacing change can still fool this heuristic.
 - `--clean-ocr` runs the same local server models on a second, high-contrast
   image. Check disagreements on the original screenshot. The cleaned reading
   never replaces text automatically.
-- Read `visual.json` in the pack and inspect every numbered subtitle and
+- After reveal, read `comparison/visual.json` in the pack and inspect every numbered subtitle and
   C-numbered image. A possible miss is a VSF candidate with no surviving OCR
   text. Check the actual first and last visible frames before adding anything.
   Complete gaps missed by both systems remain possible. A final playback
@@ -206,10 +211,21 @@ built the visual review pack above, continue with that pack.
   --out "$PWD/review/Movie"
 ```
 
-Ask Codex to read `review/Movie/PROMPT.md` and visually check **every subtitle
-occurrence** using its screenshot. The pack contains one screenshot per SRT event,
-not one per video frame. Later repetitions of the same words are separate events.
-English mode is also inferred from `Movie.hardsub.json` when `--lang` is omitted.
+Use an empty review directory and start a fresh Codex conversation with
+`review/Movie/PROMPT.md`. Ask Codex to complete both stages. It checks every
+occurrence and extra candidate against its screenshot and records exact lines
+in `transcription.json`. Repeated dialogue is a separate occurrence. The
+prompt gives Codex the reveal command for the chosen directory. For this example
+it runs
+
+```bash
+./scripts/hardsub.sh reveal --pack "$PWD/review/Movie"
+```
+
+Continue with `comparison/COMPARE.md` and recheck all disagreements on the
+source images. [Deep review](DEEP-REVIEW.md#review-with-codex) explains the
+two passes and optional third reader. English mode is inferred from
+`Movie.hardsub.json` when `--lang` is omitted.
 
 The English prompt preserves exact wording, punctuation, capitalization, speaker
 dashes and original line breaks. It prohibits translation, rewriting, invented text
@@ -218,7 +234,8 @@ suspected OCR errors, but only visual evidence authorizes corrections.
 
 English/Accurate screenshots are selected by PTS from the frame **displayed at**
 the requested time. This avoids seeking to the next frame and showing a different
-subtitle for a one-frame entry. `frames.json` records that selection; `entries.tsv`
+subtitle for a one-frame entry. `frames.json` records that selection. After reveal,
+`comparison/entries.tsv`
 includes quoted multiline text, exact line arrays and screenshot paths. Labels
 are placed above the screenshots so they do not obscure subtitle pixels. Missing
 screenshots fail the pack rather than misaligning later labels.

@@ -15,16 +15,23 @@ All six features below are available through [setup and refinement with `--deep`
 | Priority | Feature | Acceptance check |
 |---|---|---|
 | 1 | Independent visual verification across the movie | Compare displayed subtitle lines and pixel changes with the SRT at every frame, including empty intervals. Flag missing second lines, early or late boundaries, one-frame omissions and changes inside one cue. |
-| 2 | Concurrent independent OCR | Run local PaddleOCR, Apple Vision and Tesseract together. Keep each engine's literal English reading and any failures. A disagreement requires visual review, even if a majority agrees. |
+| 2 | Concurrent independent OCR | Run local PaddleOCR, Apple Vision and Tesseract together. Keep each engine's literal English reading and any failures. PaddleOCR and Vision are the default pair. Tesseract is optional and its suggestions never change review priority. |
 | 3 | Multiple image preparations | Compare the original with inverted grayscale, fill masks at different thresholds, outline-preserving cleanup, 2× and 3× enlargements and individual line crops. Test punctuation and difficult backgrounds. |
 | 4 | Temporal combination | Combine frames from the same stable display with a median and a pixel consistency check. Prevent blending across gaps, adjacent text changes and one-frame cues. |
 | 5 | Automatic style discovery | Learn likely fill and outline colors, vertical positions, letter height, alignment and line spacing. Keep alternate colors and positions eligible. Allow manual overrides. |
 | 6 | Boundary evidence sheets | Show the previous frame, first visible frame, clearest frame, temporal composite, last visible frame and following frame for each occurrence. Handle the first and last movie frame explicitly. |
 
+## Accuracy safeguards delivered
+
+- [x] Make Tesseract opt-in at installation and runtime. Isolate its readings after reveal.
+- [x] Preserve the original SRT byte for byte, including short cues, spacing variants and lines rejected by color. Keep all edits as review proposals.
+- [x] Compare five visual channels on every frame. Verify a missing yellow line when the selected palette contains only white.
+- [x] Require complete blind transcriptions before revealing OCR. Reject stale evidence and retain the independent reading for comparison.
+
 ## Remaining work
 
 - [x] Reproduce the CFR, VFR and moving-sign clips. Test injected omissions, timing shifts and a case where two recognizers agree on the wrong punctuation.
-- [ ] Expand coverage to fades, letterboxing, karaoke, mixed speaker colors, animated backgrounds and rare text positions.
+- [ ] Expand coverage to fades, letterboxing, karaoke, more speaker colors, animated backgrounds and rare text positions.
 - [ ] Reduce duplicate alerts from moving scene text while protecting brief subtitles.
 - [ ] Add resumable long-running refinement with validated checkpoints.
 - [ ] Measure missed and extra cues, exact multiline matches, first and last frame errors, and the number of cases requiring human attention on diverse movie excerpts.

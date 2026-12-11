@@ -17,7 +17,7 @@ downloaded copy is a separate work, governed by its own Apache-2.0 terms.
 
 ## Installed and used at runtime
 
-The optional macOS deep pass uses [PyObjC](https://github.com/ronaldoussoren/pyobjc) to call the system Vision framework and [tesserocr](https://github.com/sirfz/tesserocr) to run [Tesseract](https://github.com/tesseract-ocr/tesseract). Setup downloads the [English trained data](https://github.com/tesseract-ocr/tessdata_best/tree/e12c65a915945e4c28e237a9b52bc4a8f39a0cec) separately. PyAV provides frame decoding and timestamps.
+The optional macOS deep pass uses [PyObjC](https://github.com/ronaldoussoren/pyobjc) to call the system Vision framework. The optional third reader uses [tesserocr](https://github.com/sirfz/tesserocr) to run [Tesseract](https://github.com/tesseract-ocr/tesseract). `setup --deep --tesseract` downloads the [English trained data](https://github.com/tesseract-ocr/tessdata_best/tree/e12c65a915945e4c28e237a9b52bc4a8f39a0cec) separately. PyAV provides frame decoding and timestamps.
 
 | Component | License | Notes |
 |---|---|---|

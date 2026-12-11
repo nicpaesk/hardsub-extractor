@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**53 tests passed** across the baseline, visual refinement and deep review suites.
+**66 tests passed** across the baseline, visual refinement and deep review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -78,6 +78,9 @@ generator and assertions are tracked in `tests/`.
   review, missing or mismatched audit rows and failure preservation. An injected
   OCR miss verifies that even an empty draft can surface a one-frame candidate
   on the correct VFR screenshot. The cleaned reading stays out of that draft.
+- Two simultaneous local refinements of different paths named `same.mkv` wrote
+  distinct logs. Each log tracked only its own worker and recorded 16/16
+  frames. Both drafts matched their respective raw inputs byte for byte.
 
 Fast and Auto additionally passed **real OCR smoke tests** using their existing
 model selection. Their extraction algorithms and postprocessing remain the
@@ -91,32 +94,32 @@ Run this from the repository root with the installed Mac environment.
 .hardsub/venv/bin/python tests/validate_visual.py --workdir .hardsub
 ```
 
-The test regenerates three MKVs, runs real Accurate extraction, invokes the
-bundled VideoSubFinder with `--fill EBEBEB`, runs `--clean-ocr`, checks that the
-original SRT stayed byte-identical and builds the review packs. Artifacts live
-in `.hardsub/validation/visual/`. The following results were observed locally.
+The test regenerates four MKVs, runs real Accurate extraction, invokes the
+bundled VideoSubFinder with `--fill EBEBEB` and runs `--clean-ocr`. It checks
+that every visual SRT matches the raw SRT byte for byte and that all candidate
+screenshots use the expected frames. Artifacts live in `.hardsub/validation/visual/`.
 
-| Clip | Frames checked | Raw entries | VSF intervals | Visual entries | Expected entries | Timing errors |
-|---|---:|---:|---:|---:|---:|---:|
-| Moving background and orange sign | 90/90 | 37 | 1 | 1 | 1 | 0 |
-| CFR | 16/16 | 7 | 0 | 7 | 7 | 0 |
-| VFR | 16/16 | 7 | 0 | 7 | 7 | 0 |
+| Clip | Verified frames | Raw and visual entries | Proposed entries | Additional checks |
+|---|---:|---:|---:|---:|
+| Moving background and orange sign | 90/90 | 37 | 1 | 12 |
+| CFR | 16/16 | 7 | 7 | 0 |
+| VFR | 16/16 | 7 | 7 | 0 |
+| VFR with a yellow second line | 16/16 | 7 | 7 | 1 |
 
-In the station clip, the lower line reads “Don't miss the last train.” on
-frames 34 through 77. The raw OCR had correct spacing on 24 of 44 frames.
-Filtering removed the sign and the strict majority recovered the exact line.
-The draft starts at 1360 ms and ends at 3120 ms, the first absent frame's PTS.
-The VSF end hint was 3119 ms. A second run with two fill colors and a dark
-outline also yielded a single entry.
+All 138 frames had an audit row, with zero skipped or failed frames and no
+fallbacks. Each of the three 16-frame fixtures matched all seven expected
+entries and every start and end timestamp. The moving scene still has raw
+spacing errors and sign text. The orange sign appears twice and the dialogue
+“Don't miss the last train.” appears on frames 34 through 77. The raw OCR
+had correct spacing on 24 of those 44 frames. The spacing proposal gives the
+expected line from 1360 to 3120 ms. Applying that proposal requires checking
+the image. Keeping every original result means reviewing more fragments.
 
-Both timing clips kept every cue, including the change from “Wait!” to “Wait?”
-and the one-frame “GO!”. The high-contrast reading misread “Wait!” as “Waitl”
-and “GO!” as “GOI” on both clips. These readings were flagged for review and
-did not replace any text. All 15 subtitle screenshots and 12 extra sign checks
-were visually inspected. Lint, split and proofread passed on all three reviewed
-files. No missed cues or boundary errors were found **on these fixtures**.
-The results do not establish full-movie accuracy or guarantee that a color
-profile generalizes to other films.
+The two-color fixture deliberately defeats automatic palette selection. The
+older refinement in `5aaaac2` dropped the yellow line at 550–670 ms and the
+palette-based check missed the loss. The new proposal still misses that line.
+The raw and visual SRTs both retain it. Counting seven entries alone would
+have missed the regression, so the test compares exact text and line breaks.
 
 ## Setup persistence and native installation
 
@@ -164,41 +167,53 @@ accuracy-neutral Apple GPU/Neural Engine acceleration is made.
 
 ## Deep review with three engines
 
-The macOS test used the existing real Accurate outputs from `tests/validate_visual.py`.
-It rechecked each frame, generated independent visual signals and ran all
-three local engines concurrently on the variants of each candidate image.
-Use a normal macOS Terminal with access to Apple Vision.
+The default pair is PaddleOCR and Apple Vision. The optional third reader
+runs alongside both and cannot vote or trigger review by itself. Use a normal
+macOS Terminal with access to Apple Vision.
 
 ```bash
 export HARDSUB_WORKDIR="$PWD/.hardsub"
-./scripts/hardsub.sh setup --lang en --mode accurate --deep
+./scripts/hardsub.sh setup --lang en --mode accurate --deep --tesseract
 .hardsub/venv/bin/python tests/validate_visual.py --workdir .hardsub
 .hardsub/venv/bin/python tests/validate_deep.py --workdir .hardsub
+.hardsub/venv/bin/python tests/validate_deep.py --workdir .hardsub --fixture two-colors --tesseract
 ```
 
-Append `--verify-only` to the last command to check an existing set of results
-in `.hardsub/validation/deep/` without running the recognizers again.
+Append `--verify-only` to recheck existing results. Each deep test requires
+the matching Accurate outputs in `validation/visual` inside the workdir,
+then uses `validation/deep-pair` or `validation/deep-three`. These automated
+tests use known fixture answers to exercise reveal. They do not measure
+an independent AI reviewer's accuracy.
 
-| Fixture | Frames verified | Internal visual transitions | Cues | Additional checks | Engine readings |
-|---|---:|---:|---:|---:|---:|
-| Station | 90 | 2 | 1 | 12 | 378 |
-| CFR | 16 | 11 | 7 | 0 | 213 |
-| VFR | 16 | 11 | 7 | 0 | 213 |
+### Observations
 
-The 15 visual draft cues matched the expected multiline text and all boundaries.
-The 24 internal transition indices matched the fixtures. The 12 supplemental
-checks cover differences in readings of an excluded orange sign. All 27
-evidence sheets were generated. No original audit or raw SRT changed.
+- All three local readers ran on the two-color VFR fixture. Eight events
+  produced 246 readings across variants. Each of the five visual channels
+  covered all 16 frames. There were 11 internal transitions. The palette
+  reported one line on frames 9–10. Unrestricted RGB contrast, grayscale
+  contrast, edges and adjacent pixel consistency each reported two. The
+  discrepancy was preserved as C0001 alongside E0005.
+- The seven screenshots and candidate were visually inspected with the
+  original boundary panels. C0001 refers to the same two lines as E0005.
+  The reviewed SRT matched the raw bytes. Lint, split and diagnostic reading
+  passed. The fixture text was known in advance.
+- In the station fixture the palette found the two dialogue transitions
+  at frames 34 and 78. The additional signals also detected the scene sign
+  appearing and disappearing at frames 8, 26, 46 and 64. Every signal covered
+  90 frames. Extra visual detections can be scene text. The final grouping
+  check used Tesseract alone for supplemental readings, preserved all 37
+  raw fragments, added 18 candidates and produced zero reader disagreements
+  affecting review priority. All 55 original screenshots had the expected
+  frame selection with `--at 0` for the raw entries.
+- The unit suite injects a missing second line, a missing one-frame subtitle,
+  a late boundary and an omitted punctuation transition. A red and green
+  equal-luminance fixture tests a case where grayscale and the learned
+  palette both fail. The color and temporal channels recover the 40–120 ms
+  interval as a single check.
+- Tests verify concurrent execution, isolation of Tesseract-only differences,
+  coverage of all five channels, exact preservation of raw SRT bytes, neutral
+  contact-sheet labels, rejection of incomplete or stale first readings,
+  separate optional suggestions and preservation of the bilingual workflow.
 
-A reading counts one engine invocation for one image variant. The 804 readings
-include errors. On the VFR original image for entry 4, PaddleOCR returned
-`GO!`, Vision returned `GOI` and Tesseract returned `cle]]`. The output retained
-the original punctuation. On the station median, Vision read the line correctly
-while PaddleOCR lost spaces. The original source image remains authoritative.
-
-The unit suite also injects a missing second line, a missing one-frame subtitle,
-a late boundary and an omitted punctuation transition. Those four tests exercise
-the independent check without relying on VSF detections. A synchronization
-barrier checks that all configured engine tasks can run at once. These fixtures
-do not establish real-movie accuracy or guarantee that visual alerts cover every
-possible error.
+These results apply to the generated images and settings. They cannot establish
+that every subtitle in a full-length movie will be detected or read correctly.

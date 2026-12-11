@@ -1,8 +1,12 @@
 # English-only movie workflow
 
-Use `review --lang en` for `01-review-en.md` and `proofread --lang en` for
-`02-proofread-en.md`. These require exact transcription, original English line
-breaks, one screenshot per subtitle occurrence, and no rewriting or translation.
+1. `review --lang en` fills [01-review-en.md](01-review-en.md) as `PROMPT.md`.
+   Inspect all screenshots and record independent readings in `transcription.json`.
+2. `reveal --pack DIR` checks the answers and fills [01-compare-en.md](01-compare-en.md)
+   as `comparison/COMPARE.md`. Resolve differences using original and adjacent frames.
+3. `proofread --lang en` uses [02-proofread-en.md](02-proofread-en.md) for the diagnostic pass.
+
+Keep original English line breaks and wording. Never rewrite or translate.
 The bilingual prompts below continue to apply to Chinese/English material.
 
 # prompts/ — 提示词模板

@@ -16,12 +16,15 @@ hardsub <command> [options]
 | `area` | Measure the burned-in subtitle band (`ymin ymax xmin xmax`) from sampled frames |
 | `extract` | Extract hard subtitles from one or more videos into SRT |
 | `refine` | Cross-check English Accurate results with macOS VideoSubFinder and optional cleaned OCR |
-| `review` | Build an **AI review pack**: per-entry frames, labeled contact sheets, prompt, TSV |
+| `review` | Build per-entry frames, contact sheets and the review prompt |
+| `reveal` | Compare complete English first readings against OCR |
 | `split` | Split a bilingual SRT into `zh.srt` / `en.srt` / `bilingual.txt` |
 | `proofread` | Stitch entries into continuous text, run mechanical checks, emit an AI semantic-check prompt |
 | `lint` | Structural + language sanity checks on an SRT |
 
-Every command accepts `--workdir DIR`. The default workdir is:
+Use `HARDSUB_WORKDIR` to select the environment for the shell wrapper. The
+`setup`, `area`, `extract`, `refine`, `review` and `reveal` commands also accept
+`--workdir DIR`. Defaults depend on the platform.
 
 * Windows: `C:\hardsub`
 * Linux/macOS: `~/.hardsub`
@@ -35,13 +38,13 @@ of the underlying OCR engine. `hardsub` checks this and refuses to run otherwise
 
 ```
 hardsub setup [--workdir DIR] [--python PATH] [--skip-deps] [--engine-version REF]
-              [--lang ch|en] [--mode fast|auto|accurate] [--pip-index URL] [--force] [--deep]
+              [--lang ch|en] [--mode fast|auto|accurate] [--pip-index URL] [--force] [--deep [--tesseract]]
 ```
 
 * `--python PATH` — interpreter used to create the venv. Default: auto-detect `python3.12`/`python`.
   Python **3.12+** is required.
 * `--skip-deps` — only fetch + patch engine layer and write config, do not touch pip.
-* `--deep` installs the optional macOS Vision bridge, native Tesseract and a checksum-verified English model. With `--skip-deps`, the Python packages must already exist.
+* `--deep` installs the macOS Vision bridge. Add `--tesseract` to install the optional native Tesseract binding and checksum-verified English model. With `--skip-deps`, the Python packages must already exist.
 * `--force` — re-download engine layer even if present.
 
 The command is idempotent: re-running it repairs a broken install.
@@ -153,7 +156,7 @@ It uses an isolated copy of the bundled VideoSubFinder CLI and settings.
 No global settings are changed. Failures abort the pass.
 
 * `--deep` enables [automatic style discovery, a frame-level pixel check and parallel OCR](DEEP-REVIEW.md). It includes cleaned OCR. Without this flag at least one `--fill` is required. Deep and standard refinement use the same output names.
-* `--engines` selects a comma-separated subset of `paddle,vision,tesseract` for deep refinement only. All three are required by default. The programs run concurrently for each image variant. There is no automatic engine substitution.
+* `--engines` selects a comma-separated subset of `paddle,vision,tesseract` for deep refinement only. The default is `paddle,vision`. Add Tesseract explicitly for advisory readings only. Its differences never trigger rechecks. The programs run concurrently for each image variant. There is no automatic engine substitution.
 
 * `--fill` accepts hex `EBEBEB`, decimal `235,235,235` or a quoted VideoSubFinder
   string such as `"RGB: r:235 g:235 b:235 L:235"`. Repeat for multiple colors.
@@ -171,6 +174,10 @@ No global settings are changed. Failures abort the pass.
 * `--force` replaces existing `ORIGINAL.visual.srt` and `ORIGINAL.visual.json`
   when retuning. Keep verified edits in a separate reviewed SRT.
 
+The visual SRT is byte-identical to the raw SRT. The report retains the original
+`segments`, separate review-only `proposals`, and `checks`. Deep reports record
+the palette, unrestricted color, grayscale, edge and temporal passes separately
+under `verification.channels`. Inspect the frame counts for all five channels.
 Use the [Mac workflow](APPLE-SILICON.md#cross-check-with-videosubfinder) for
 color selection, voting rules and interpretation of visual checks.
 
@@ -183,25 +190,19 @@ hardsub review --video VIDEO --srt FILE [--out DIR]
                [--lang en|ch]
 ```
 
-Builds everything an AI agent (or a human) needs to *verify* the OCR result against the
-picture:
+English review starts with a **blind transcription**. Choose an empty output
+directory. Existing work is protected. The default is `<workdir>/review/<name>`.
+The pack includes `PROMPT.md`, `frames/`, `frames.json`, `sheets/`,
+`blind-manifest.json` and an empty answer form in `transcription.json`. Labels
+show only IDs and times. The bilingual workflow keeps its original labeled
+sheets, `entries.tsv` and `original.srt` at the pack root.
 
-```
-<out>/                       (default: <workdir>/review/<name>/)
-  PROMPT.md                  ready-to-paste review prompt with all paths filled in
-  entries.tsv                index, timecode, Chinese line, English line (tab separated)
-  frames/0001_t0000.03.png   one frame per entry, grabbed at the entry's `--at` position
-  sheets/sheet-01.png        labeled contact sheets, `--per-sheet` frames each
-  original.srt               copy of the input SRT
-```
-
-For `<name>.visual.srt`, keep `<name>.visual.json` beside it. The default pack
-directory is `<workdir>/review/<name>.visual`. The pack adds `visual.json`
-with evidence for each entry, plus C-numbered checks on the contact sheets for
-excluded text and possible misses. Checks use a representative frame of each
-candidate range. They can exist even if no SRT entry survived the color filter.
-For a deep report, `evidence/` contains a boundary sheet for each occurrence
-and check. `visual.json` links the sheets with the candidate readings.
+For `<name>.visual.srt`, keep the corresponding `.visual.json` beside it. The
+default directory is `<workdir>/review/<name>.visual`. Regenerate visual
+reports from versions that applied color filtering automatically using
+`refine --force` on the original raw SRT. C-numbered checks show suspected
+omissions and exclusions even with an empty SRT. Deep reports add neighboring
+frames for each E and C occurrence in `evidence/`.
 
 * `--at 0.8` — where inside each entry to grab the frame. `0.8` means 80% into the entry.
   This matters: burned-in videos often have a **scrolling caption** that overlaps the
@@ -221,9 +222,29 @@ and check. `visual.json` links the sheets with the candidate readings.
 * `--lang en` — select the English literal-transcription prompt; auto-detected from
   extraction metadata when omitted. English/Accurate uses sequential PTS decoding
   to capture the displayed frame, including one-frame VFR subtitles. `frames.json`
-  records frame indices/PTS. `entries.tsv` preserves multiline fields with standard
+  records frame indices/PTS. After reveal, `comparison/entries.tsv` preserves multiline fields with standard
   TSV quoting and a `lines_json` array. Labels sit above the picture. Missing
   screenshots fail the pack. `--at` must satisfy `0 <= at < 1`.
+
+## `hardsub reveal`
+
+```bash
+hardsub reveal --pack DIR
+```
+
+After inspecting every screenshot, fill in each ID in `transcription.json`.
+Keep the manifest hash. Use status `visible` with a nonempty array of literal
+lines, `none` with an empty array, or `uncertain` with an explanatory `note`.
+Every item requires a `lines` array. The command rejects incomplete responses,
+duplicate or unknown IDs, a different pack, changed source files or changed
+pictures. Keep the pack and source files in place. A second reveal cannot
+overwrite the first reading.
+
+The `comparison/` directory contains `COMPARE.md`, `blind.json`,
+`comparison.json`, `original.srt` and `entries.tsv`. Visual packs add
+`visual.json` with the primary evidence and a separate `third-opinion.json`
+if Tesseract ran. No reviewed SRT is produced automatically. Follow
+[the two-stage procedure](DEEP-REVIEW.md#review-with-codex).
 
 ## `hardsub split`
 

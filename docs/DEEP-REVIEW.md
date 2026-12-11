@@ -1,21 +1,21 @@
 # Deep review on Apple Silicon
 
-Use this optional workflow when unattended processing time is less important than finding missed dialogue, tiny punctuation changes and incorrect boundaries. It builds on an English Accurate extraction. All recognition stays on the Mac.
+Use this workflow for English subtitles burned into a movie. PaddleOCR reads every decoded frame in Accurate mode. Deep refinement uses five visual checks across the entire selected area and runs the requested readers on multiple images per occurrence and candidate. Codex then transcribes the pictures before comparing its readings with OCR.
 
-## Install once
+## Install
 
-Use an ASCII installation directory without spaces, native ARM64 Python 3.12 and a macOS version with compatible native wheels. The tested Tesseract wheel targets macOS 15 or newer. From the repository root run
+Use native ARM64 Python 3.12 or 3.13 and an ASCII installation directory without spaces. Run from the repository root.
 
 ```bash
 export HARDSUB_WORKDIR="$PWD/.hardsub"
 ./scripts/hardsub.sh setup --lang en --mode accurate --deep
 ```
 
-Setup installs the regular models, PyObjC's Vision bridge and the native `tesserocr` wheel. It fetches the English `tessdata_best` model at a pinned revision and verifies its SHA-256. It does not purchase, install or call a desktop OCR subscription or upload images to a remote service.
+The default supplemental readers are PaddleOCR and Apple Vision. For an optional third opinion, add `--tesseract` to **setup**. This installs the native `tesserocr` wheel and verifies the pinned English `tessdata_best` model by SHA-256. The tested wheel requires macOS 15 or newer. An existing installation with all three readers can skip setup.
 
-## Run on a movie
+## Extract and prepare the pack
 
-In a new shell, set the workdir again. Change only the movie path.
+Change the movie path. Run the first block in a fresh shell from the repository root.
 
 ```bash
 export HARDSUB_WORKDIR="$PWD/.hardsub"
@@ -36,39 +36,25 @@ If the wanted English track is already present as text, [extract it directly](AP
   --lang en --out "$pack"
 ```
 
-Skip `extract` when you have its matching SRT, frame audit and metadata. If a previous refinement exists, back up any visual draft you want to keep. Add `--force` to **refine** to replace only the generated visual draft and report. Use a separate review folder for each run. A small, confirmed crop can reduce scene text and memory use. Include all subtitle positions and all lines.
+For all three readers, add `--engines paddle,vision,tesseract` to **refine**. They run concurrently on each image variant. Tesseract is advisory even when installed. Its disagreements never raise review priority or change a subtitle. Selecting an unavailable reader fails explicitly.
 
-## What runs on each frame
+### Existing extractions
 
-1. Accurate uses PaddleOCR PP-OCRv5 server models for every frame, including blanks. It records text, timing and a hash of the crop.
-2. Deep refinement estimates colors and letter geometry from recurring OCR boxes. It records up to 64 profiles, including approximate fill, surrounding color, vertical range, letter height, stroke width, alignment and line spacing. It tries the main fill and up to three recurring alternatives in similar positions. Each fill gets a separate VideoSubFinder search. Override the palette with one or more `--fill` options. The estimated outline is advisory. Supply `--outline` only if all captions share it.
-3. The audit pass verifies every frame against the original hashes and timestamps. It measures horizontal bands of letter-sized ink and changes in their shapes across the entire selected crop, even when OCR and VideoSubFinder are empty. It compares these signals with the visual draft. Missing or extra lines and unexplained transitions become review checks. Source PTS determine timing.
-4. Deep refinement preserves the [conservative spacing vote](APPLE-SILICON.md#how-to-interpret-the-visual-draft). Additional readings never rewrite dialogue or move timestamps.
-
-## What runs per subtitle and candidate
-
-The program ranks frames for sharpness and selects an original image. Where at least three stable frames exist, it also builds a median image from up to nine neighboring frames inside the same visually stable portion of that occurrence. A one-frame cue keeps its original image.
-
-For each selected image variant, the requested engines run concurrently. By default these are PaddleOCR on CPU, Apple Vision in accurate English mode with language correction off, and Tesseract with the English LSTM model. macOS chooses Vision's compute device. The pass makes no GPU or Neural Engine claim.
-
-The variants include the original, inverted grayscale, local contrast enhancement, three mask thresholds, an outline-preserving cutout, 2× and 3× enlargements, individual detected rows and the temporal median when available. Magnification uses the detected vertical extent when available. Full-picture 4K inputs can demand substantial memory.
-
-A failed engine aborts refinement. Inspect `$HARDSUB_WORKDIR/refine-<name>.log`. If a sandbox denies Vision, run from a normal macOS Terminal, or explicitly select `--engines paddle,tesseract`. Only the supplemental pass changes. Accurate always uses PaddleOCR. The no-progress watchdog defaults to 900 seconds and there is no total time limit.
+Skip extraction when the raw SRT and matching `.frames.jsonl`, `.accuracy.json` and `.hardsub.json` are available. Older visual drafts may have lost real text. Archive any visual files you want to keep, then regenerate them with `refine --force` using the **raw** SRT. The new `.visual.srt` is a byte-for-byte copy of the raw SRT. Both standard and deep refinement store suggested changes in `.visual.json`. Use a new empty review folder each time. Finish a review before replacing its source files.
 
 ## Review with Codex
 
-Ask Codex to follow `PROMPT.md` in the pack. Check every entry and each C-numbered candidate. Review time scales with the number of occurrences and checks. The user does not need to step through the entire movie manually.
+Open a fresh Codex conversation in this repository. Give it only the pack's `PROMPT.md` and ask it to complete both passes. If the context has already seen the OCR, starting fresh helps prevent anchoring. The local commands prepare evidence and validate answers. They cannot ensure a person or agent looked at the pictures. They make no calls to an AI service. Sharing images with Codex is a separate review step.
 
-| Evidence | Contents |
-|---|---|
-| `sheets/`, `frames/` | Numbered overview and original screenshots |
-| `evidence/E0001.png` | Previous frame, first visible frame, sharpest original, median, last visible frame and first frame after the cue |
-| `evidence/C0001.png` | Equivalent context for an exclusion or suspected omission |
-| `visual.json` | Profile estimates, verification counts, frame indices, every variant's readings and disagreements |
+1. **Transcribe from pixels.** The pack has pictures labeled only with IDs and times. `E` marks a raw occurrence and `C` marks an additional check. Codex inspects every occurrence, even repeated phrases, and records the exact visible lines in `transcription.json`. Each item must be `visible`, `none` or `uncertain`. An uncertain answer needs a note. No predictions are in this initial pack. Keep outside logs, reports and subtitles closed.
+2. **Reveal.** After completing all items, Codex runs the following command using the actual pack path in the generated prompt.
 
-The first and last visible frames are inclusive. The SRT end is exclusive. A missing neighbor at the edge of a movie or an unavailable composite is explicitly marked. Compare the original pixels even if several engines agree. For example, two readings can independently mistake an exclamation mark for a letter.
+```bash
+./scripts/hardsub.sh reveal --pack "$pack"
+```
 
-After the verified SRT exists, finish the checks and follow the generated proofread prompt.
+3. **Resolve differences.** Follow `comparison/COMPARE.md`. Reopen every discrepancy on enlarged originals and inspect neighboring frames. Never guess, rewrite, translate or normalize visible text. Keep original capitalization, punctuation, spacing, typos and line breaks. A color exclusion can be a missed second line. A candidate may duplicate a cue or show scene text alone. Record each disposition.
+4. **Finish.** Write the reviewed SRT and evidence report in the pack root. Run these checks and follow the diagnostic `PROOFREAD.md`.
 
 ```bash
 verified="$pack/${name%.*}.reviewed.srt"
@@ -77,6 +63,39 @@ verified="$pack/${name%.*}.reviewed.srt"
 ./scripts/hardsub.sh proofread "$verified" --lang en
 ```
 
-## Limitations
+### Evidence files
 
-Pixel changes are independent of OCR text and VSF detection, but use the selected color palette. A poorly chosen fill, a fade, signs, animation or a background of similar color can hide a line or trigger many false alerts. Small punctuation changes can fall below the visual threshold. All image processing and alternate readings are evidence for review. Zero alerts cannot prove perfect recognition. See the [synthetic test results](VALIDATION.md).
+| Path inside the pack | Contents |
+|---|---|
+| `sheets/`, `frames/` | Numbered overview and enlarged original screenshots |
+| `evidence/E0001.png`, `evidence/C0001.png` | Previous, first, clearest, median, last and following frames for deep review |
+| `blind-manifest.json` | Screenshot mapping, source paths, file hashes, movie size and modification time |
+| `comparison/blind.json` | Snapshot of the complete first reading at reveal |
+| `comparison/original.srt`, `comparison/entries.tsv` | Draft and exact line arrays |
+| `comparison/comparison.json` | First readings, raw lines, reasons to recheck and references to proposals |
+| `comparison/visual.json` | Per-channel observations, primary readings, proposals and their supporting votes |
+| `comparison/third-opinion.json` | Optional Tesseract readings by ID and variant. Consult only for remaining ambiguity. |
+
+The first and last visible frames are inclusive. Use the PTS of the first changed or absent frame as the exclusive end. The final frame uses the decoder's end time. Only visual evidence justifies changing boundaries. Preserve one-frame appearances and genuine blank gaps.
+
+## How the checks work
+
+Accurate records the original text boxes, crop hashes and PTS for every frame. Deep refinement learns up to 64 style profiles from recurring boxes and searches the main fill plus up to three similar-position alternatives in VideoSubFinder. Override with one or more `--fill` options. Supply `--outline` only for a consistent outline. VideoSubFinder times serve as search hints. The audit verifies the decoded pixels, frame order, timings and corresponding raw text before accepting the report.
+
+| Channel | Signal |
+|---|---|
+| `palette` | Learned or supplied fills and optional outline |
+| `unrestricted` | Local contrast in any RGB channel, including equal-luminance colors |
+| `grayscale` | Light and dark local luminance contrast |
+| `edges` | Canny edges on the original grayscale image |
+| `temporal` | Persistent high-contrast pixels matching an adjacent frame in all color channels |
+
+Only the palette channel depends on the selected colors. Each channel records its frame count and runs of observed lines in `verification.channels`. A run starts at its zero-based frame and ends at the next run or EOF. A spatial change can trigger a check even if OCR and VideoSubFinder both missed it. Missing temporal support alone cannot suppress a brief cue. Unexplained splits can use the existing entry's boundary sheet. Color and [spacing proposals](APPLE-SILICON.md#how-to-interpret-the-visual-draft) always require verification.
+
+Each occurrence or candidate gets supplemental OCR on the clearest original, inverted grayscale, local contrast, multiple mask thresholds, an outline-preserving cutout, enlargements and individual detected rows. A temporal median uses three to nine stable frames when available. It cannot replace original pixels. PaddleOCR uses the PP-OCRv5 server models on CPU. Apple Vision uses accurate English mode with language correction off. macOS chooses its compute device.
+
+## Limits
+
+A full-picture 4K run can demand substantial memory and produce many false alerts from scenery. A confirmed crop reduces scene text if it includes every caption position. Fades, small punctuation, animation and low contrast can still hide changes. The five signals share the same source pixels and glyph grouping. Zero alerts cannot prove perfect recognition. See [validation](VALIDATION.md).
+
+A failed reader aborts refinement. Inspect `$HARDSUB_WORKDIR/refine-<name>-<pid>.log`. If a sandbox blocks Vision, use a normal macOS Terminal or explicitly select `--engines paddle`. The no-progress watchdog defaults to 900 seconds with no overall time limit.
