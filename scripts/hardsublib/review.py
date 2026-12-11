@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import os
+import csv
+import json
 import shutil
 from pathlib import Path
 
@@ -55,8 +57,8 @@ def _read_meta(video: str, srt: str) -> dict | None:
     return None
 
 
-def _prompt_template(prompts_dir: Path) -> str | None:
-    p = prompts_dir / PROMPT_TEMPLATE_NAME
+def _prompt_template(prompts_dir: Path, language: str | None = None) -> str | None:
+    p = prompts_dir / ("01-review-en.md" if language == "en" else PROMPT_TEMPLATE_NAME)
     if p.exists():
         return p.read_text(encoding="utf-8")
     return None
@@ -75,9 +77,16 @@ def build(
     prompts_dir: Path | None = None,
     y_range: tuple[int, int] | None = None,
     log=print,
+    language: str | None = None,
 ) -> dict:
+    if not 0 <= at < 1:
+        raise ValueError("--at must be >= 0 and < 1 (end timestamps are exclusive)")
+    if per_sheet < 1 or width < 1 or sheet_width < 1:
+        raise ValueError("Review image sizes and per-sheet count must be positive")
+    meta = _read_meta(video, srt)
+    language = language or (meta or {}).get("language")
     name = os.path.splitext(os.path.basename(video))[0]
-    root = Path(out_dir) if out_dir else (review_dir(workdir) / name)
+    root = (Path(out_dir) if out_dir else (review_dir(workdir) / name)).resolve()
     fdir = root / "frames"
     sdir = root / "sheets"
     root.mkdir(parents=True, exist_ok=True)
@@ -102,7 +111,6 @@ def build(
     band = y_range
     source = "默认（画面底部 1/3）"
     if band is None:
-        meta = _read_meta(video, srt)
         if meta and meta.get("area") and len(meta["area"]) == 4:
             a = meta["area"]
             band = (int(a[0]), int(a[1]))
@@ -124,15 +132,17 @@ def build(
         t = (e.start_ms + (e.end_ms - e.start_ms) * at) / 1000.0
         times.append(t)
         labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {_short(e)}")
-        z, n = split_zh_en(e.lines)
+        z, n = split_zh_en(e.lines, language)
         rows.append((i, _ms(e.start_ms), e.start_ms, e.end_ms, z, n))
 
-    made = frames_mod.grab_frames(
+    grab = frames_mod.grab_frames_pts if language == "en" or (meta or {}).get("mode") == "accurate" else frames_mod.grab_frames
+    made = grab(
         video, times, str(fdir),
         y0=y0 if y0 else None, y1=y1 if y1 else None, scale=width,
     )
-    log(f"  已抽帧 {len(made)}/{len(entries)}")
-
+    log(f"  已抽帧 {len(made)}/{len(times)}")
+    if len(made) != len(times):
+        return {"ok": False, "error": "Incomplete review pack: at least one screenshot failed"}
     sheets = []
     if made:
         labels_for_sheets = labels[: len(made)]
@@ -146,15 +156,16 @@ def build(
         log(f"  生成总览图 {len(sheets)} 张 -> {sdir}")
 
     tsv = root / "entries.tsv"
-    with open(tsv, "w", encoding="utf-8", newline="\n") as f:
-        f.write("index\tstart\tstart_ms\tend_ms\tchinese\tenglish\n")
+    with open(tsv, "w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(("index", "start", "start_ms", "end_ms", "chinese", "english", "frame", "lines_json"))
         for i, ts, s, e, z, n in rows:
-            f.write(f"{i}\t{ts}\t{s}\t{e}\t{z}\t{n}\n")
+            writer.writerow((i, ts, s, e, z, n, made[i-1], json.dumps(entries[i-1].lines, ensure_ascii=False)))
 
     shutil.copyfile(srt, root / "original.srt")
 
     prompt_path = root / "PROMPT.md"
-    tpl = _prompt_template(prompts_dir) if prompts_dir else None
+    tpl = _prompt_template(prompts_dir, language) if prompts_dir else None
     if tpl:
         text = tpl
         repl = {
@@ -201,5 +212,5 @@ def _ms(ms: int) -> str:
 
 def _short(e: Entry, n: int = 26) -> str:
     z, en = split_zh_en(e.lines)
-    s = z or en
+    s = (z or en).replace("\n", " / ")
     return s[:n] + ("…" if len(s) > n else "")

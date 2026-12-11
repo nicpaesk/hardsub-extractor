@@ -95,6 +95,56 @@ def grab_frames(
     return made
 
 
+def grab_frames_pts(video, times, out_dir, y0=None, y1=None, scale=1):
+    """Select the frame displayed at each time, not the next frame (VFR safe)."""
+    import bisect
+    import json
+    from fractions import Fraction
+    from pathlib import Path
+    from PIL import Image
+    from .accurate import open_video, frame_stamp, scan_video
+
+    directory = Path(out_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    timeline = scan_video(video)
+    wanted = {}
+    starts = [s.time - timeline.origin for s in timeline.stamps]
+    for i, t in enumerate(times):
+        target = Fraction(str(t))
+        index = bisect.bisect_right(starts, target) - 1
+        if index < 0 or target >= timeline.end - timeline.origin:
+            raise RuntimeError(f"Review entry {i+1}: timestamp outside video")
+        wanted.setdefault(index, []).append(i)
+    made = [None] * len(times)
+    evidence = [None] * len(times)
+    container, stream = open_video(video)
+    try:
+        for index, frame in enumerate(container.decode(stream)):
+            if frame_stamp(frame) != timeline.stamps[index]:
+                raise RuntimeError(f"Review decode PTS mismatch at frame {index}")
+            if index not in wanted:
+                continue
+            img = frame.to_image()
+            if y0 is not None and y1 is not None:
+                img = img.crop((0, y0, img.width, y1))
+            if scale > 1:
+                img = img.resize((img.width*scale, img.height*scale), Image.Resampling.LANCZOS)
+            for i in wanted[index]:
+                path = directory / f"{i+1:04d}_t{float(times[i]):08.3f}.png"
+                img.save(path)
+                made[i] = str(path)
+                evidence[i] = {"index": i+1, "frame": index, "pts": frame.pts,
+                               "time_base": str(frame.time_base), "file": str(path)}
+            if all(made):
+                break
+    finally:
+        container.close()
+    if not all(made):
+        raise RuntimeError("Not every subtitle has a screenshot; review pack incomplete")
+    (directory.parent / "frames.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    return made
+
+
 def contact_sheets(
     frame_paths: Sequence[str],
     out_dir: str,
@@ -120,7 +170,9 @@ def contact_sheets(
                 ratio = width / img.width
                 img = img.resize((width, max(1, int(img.height * ratio))), Image.LANCZOS)
             label = labels[si + k] if labels and si + k < len(labels) else os.path.basename(fp)
-            draw = ImageDraw.Draw(img, "RGBA")
+            # Keep labels above the image, never on top of subtitle pixels.
+            header = Image.new("RGB", (img.width, font_size + 20), (24, 24, 28))
+            draw = ImageDraw.Draw(header, "RGBA")
             try:
                 bbox = draw.textbbox((0, 0), label, font=font)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
@@ -128,7 +180,10 @@ def contact_sheets(
                 tw, th = len(label) * font_size // 2, font_size
             draw.rectangle([0, 0, tw + 14, th + 12], fill=(0, 0, 0, 190))
             draw.text((7, 5), label, fill=(255, 235, 60), font=font)
-            cells.append(img)
+            cell = Image.new("RGB", (img.width, img.height + header.height))
+            cell.paste(header, (0, 0))
+            cell.paste(img, (0, header.height))
+            cells.append(cell)
 
         total_h = sum(c.height + 4 for c in cells)
         sheet = Image.new("RGB", (width, total_h), (24, 24, 28))

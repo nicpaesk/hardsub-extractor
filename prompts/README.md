@@ -1,3 +1,10 @@
+# English-only movie workflow
+
+Use `review --lang en` for `01-review-en.md` and `proofread --lang en` for
+`02-proofread-en.md`. These require exact transcription, original English line
+breaks, one screenshot per subtitle occurrence, and no rewriting or translation.
+The bilingual prompts below continue to apply to Chinese/English material.
+
 # prompts/ — 提示词模板
 
 这个目录放**给 AI 用的提示词模板**。它们是流水线里「AI 介入」的那两步，不是给人读的说明文档。

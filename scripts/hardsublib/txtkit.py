@@ -158,7 +158,8 @@ def build_texts(
 
 
 def export_texts(srt_path: str | os.PathLike, out_dir: str | os.PathLike, base: str | None = None,
-                 gap_ms: int = DEFAULT_GAP_MS, max_para_chars: int = 240) -> dict:
+                 gap_ms: int = DEFAULT_GAP_MS, max_para_chars: int = 240,
+                 language: str | None = None) -> dict:
     """从双语 SRT 导出 ``zh.txt`` / ``en.txt`` / ``bilingual.txt``。
 
     * ``zh.txt``        —— 仅中文，接成连续段落（段落间空行分隔），可直接通读校对
@@ -175,9 +176,23 @@ def export_texts(srt_path: str | os.PathLike, out_dir: str | os.PathLike, base: 
         base = os.path.splitext(os.path.basename(str(srt_path)))[0]
         base = re.sub(r"\.(中英双语|bilingual|zh-en)$", "", base)
 
-    pairs = [srtkit.split_zh_en(e.lines) for e in entries]
+    pairs = [srtkit.split_zh_en(e.lines, language) for e in entries]
     spans = [(e.start_ms, e.end_ms) for e in entries]
     built = build_texts(pairs, spans, gap_ms, max_para_chars)
+    if language == "en":
+        # A reading view only. Keep repetitions and punctuation; never feed
+        # reformatted prose back into the authoritative multiline SRT.
+        paragraphs = []
+        parts = []
+        for i, e in enumerate(entries):
+            if parts and i and e.start_ms - entries[i-1].end_ms > gap_ms:
+                paragraphs.append(" ".join(parts))
+                parts = []
+            parts.append(" ".join(e.lines))
+        if parts:
+            paragraphs.append(" ".join(parts))
+        built = {"zh_paragraphs": [], "en_paragraphs": paragraphs,
+                 "zh": "", "en": "\n\n".join(paragraphs)}
 
     zh_txt = os.path.join(out_dir, f"{base}.zh.txt")
     en_txt = os.path.join(out_dir, f"{base}.en.txt")
@@ -218,7 +233,7 @@ def _sentences(text: str) -> list[str]:
     return [p.strip() for p in parts if p.strip()]
 
 
-def lint_text(zh_text: str, en_text: str, *, sample: int = 15) -> dict:
+def lint_text(zh_text: str, en_text: str, *, sample: int = 15, language: str | None = None) -> dict:
     """对连续文本做机械层面的通畅性检查。
 
     只报**可以确定的问题**，不做语义判断（语义交给 AI）。返回::
@@ -248,6 +263,9 @@ def lint_text(zh_text: str, en_text: str, *, sample: int = 15) -> dict:
     report: dict = {"zh": [], "en": [], "zh_stats": {}, "en_stats": {}}
 
     for lang, text in (("zh", zh_text), ("en", en_text)):
+        if language == "en" and lang == "zh":
+            report["zh_stats"] = {"chars": 0, "paragraphs": 0, "sentences": 0, "issues": 0}
+            continue
         issues: list[str] = []
         paras = [p for p in text.split("\n")]
         nonempty = [p for p in paras if p.strip()]

@@ -248,7 +248,7 @@ def cmd_review(args) -> int:
     r = review_mod.build(
         workdir, args.video, args.srt, out_dir=args.out, at=args.at,
         per_sheet=args.per_sheet, width=args.width, sheet_width=args.sheet_width,
-        pad=args.pad, prompts_dir=PROMPTS_DIR, y_range=y_range, log=_log,
+        pad=args.pad, prompts_dir=PROMPTS_DIR, y_range=y_range, log=_log, language=args.lang,
     )
     if not r.get("ok"):
         _log(f"[失败] {r.get('error')}")
@@ -263,13 +263,13 @@ def cmd_review(args) -> int:
     _log(f"  提示词    : {r['prompt']}")
     _log(f"  校对后输出: {r['out_srt']}")
     _log("")
-    _log("把 PROMPT.md 的内容交给 AI（推荐 DeepSeek 4.1 Flash），或让 AI 自己读这个目录。")
+    _log("Open PROMPT.md in Codex and verify every subtitle occurrence against its screenshot.")
     return 0
 
 
 def cmd_split(args) -> int:
     out = args.out or os.path.dirname(os.path.abspath(args.srt)) or "."
-    made = srtkit.split_bilingual(args.srt, out)
+    made = srtkit.split_bilingual(args.srt, out, language=args.lang)
     _log(f"条目 {made['entries']}（中文 {made['zh_entries']} / 英文 {made['en_entries']}）")
     for k in ("zh_srt", "en_srt"):
         _log(f"  {k:14s} {made[k]}")
@@ -285,7 +285,7 @@ def cmd_proofread(args) -> int:
     from hardsublib import txtkit
 
     out = args.out or os.path.dirname(os.path.abspath(args.srt)) or "."
-    r = txtkit.export_texts(args.srt, out, gap_ms=args.gap_ms, max_para_chars=args.max_para_chars)
+    r = txtkit.export_texts(args.srt, out, gap_ms=args.gap_ms, max_para_chars=args.max_para_chars, language=args.lang)
     _log(f"连续文本已导出（{r['entries']} 条 -> 中文 {r['zh_paragraph_count']} 段 / "
          f"英文 {r['en_paragraph_count']} 段）")
     _log("  段落之间用空行分隔；超长段落已在软断点（，、；：等）处切开，方便逐段复核。")
@@ -293,7 +293,7 @@ def cmd_proofread(args) -> int:
         if r.get(k):
             _log(f"  {k:14s} {r[k]}")
 
-    report = txtkit.lint_text(r["zh"], r["en"])
+    report = txtkit.lint_text(r["zh"], r["en"], language=args.lang)
     findings = txtkit.format_lint(report)
     _log("")
     _log("机械层面检查：")
@@ -304,7 +304,7 @@ def cmd_proofread(args) -> int:
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    tpl_path = PROMPTS_DIR / "02-proofread-txt.md"
+    tpl_path = PROMPTS_DIR / ("02-proofread-en.md" if args.lang == "en" else "02-proofread-txt.md")
     prompt_out = Path(args.prompt_out) if args.prompt_out else Path(out) / "PROOFREAD.md"
     if tpl_path.exists():
         text = tpl_path.read_text(encoding="utf-8")
@@ -336,7 +336,7 @@ def cmd_proofread(args) -> int:
 
 
 def cmd_lint(args) -> int:
-    r = srtkit.lint_srt_report(args.srt)
+    r = srtkit.lint_srt_report(args.srt, language=args.lang)
     problems, notes = r["problems"], r["notes"]
     if args.json:
         import json
@@ -411,6 +411,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--video", required=True)
     sp.add_argument("--samples", type=int, default=8)
     sp.add_argument("--save-frames", help="把采样帧存下来，便于人工确认")
+    sp.add_argument("--timeout", type=int, default=1800)
+    sp.add_argument("--json")
+    sp.set_defaults(func=cmd_area)
+
+    sp = sub.add_parser("extract", help="提取硬字幕")
+    add_workdir(sp)
+    sp.add_argument("videos", nargs="+")
+    sp.add_argument("--area", help='绝对像素区域，例如 "445 544 0 960"')
+    sp.add_argument("--area-frac", help='按比例指定区域，例如 "0.82 1.0 0 1"')
+    sp.add_argument("--auto-area", action="store_true", help="先自动测量字幕带再提取")
+    sp.add_argument("--samples", type=int, default=8, help="--auto-area 的采样帧数")
+    sp.add_argument("--out", help="输出目录（默认与视频同目录）")
+    sp.add_argument("--lang", default="ch", help="识别语言，ch = 简体中文+中英双语")
+    sp.add_argument("--mode", default="fast", choices=["fast", "auto", "accurate"])
     sp.add_argument("--timeout", type=int, default=None, help="Total seconds: Accurate default 0 (unlimited); Fast/Auto 1800")
     sp.add_argument("--stall-timeout", type=int, default=900, help="Kill process tree after this many seconds without log progress; 0 disables")
     sp.add_argument("--force", action="store_true", help="已存在 SRT 也重跑")
@@ -418,6 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("review", help="生成 AI 校对包（逐条抽帧 + 总览图 + 提示词）")
     add_workdir(sp)
+    sp.add_argument("--lang", choices=["en", "ch"], default=None, help="Review language; inferred from extraction metadata when omitted")
     sp.add_argument("--video", required=True)
     sp.add_argument("--srt", required=True)
     sp.add_argument("--out", help="输出目录（默认 <workdir>/review/<name>）")
@@ -432,6 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_review)
 
     sp = sub.add_parser("split", help="把中英双语 SRT 拆成 zh/en 两套 SRT")
+    sp.add_argument("--lang", choices=["en", "ch"], default=None)
     sp.add_argument("srt")
     sp.add_argument("--out")
     sp.set_defaults(func=cmd_split)
@@ -444,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out", help="输出目录（默认与 SRT 同目录）")
     sp.add_argument("--gap-ms", type=int, default=1200,
                     help="相邻条目间隔超过该毫秒数就断段（默认 1200）")
+    sp.add_argument("--lang", choices=["en", "ch"], default=None)
     sp.add_argument("--max-para-chars", type=int, default=240,
                     help="段落长度上限，超长会在软断点处切开（默认 240 字）")
     sp.add_argument("--json", help="把机械检查结果写成 JSON")
@@ -453,6 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_proofread)
 
     sp = sub.add_parser("lint", help="校验 SRT 结构与语言规范性")
+    sp.add_argument("--lang", choices=["en", "ch"], default=None)
     sp.add_argument("srt")
     sp.add_argument("--json")
     sp.add_argument("--max-show", type=int, default=30)
