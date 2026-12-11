@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -146,9 +147,21 @@ def cmd_setup(args) -> int:
 # probe / area
 # --------------------------------------------------------------------------- #
 
+def _has_video(path) -> bool:
+    if Path(path).is_file():
+        return True
+    _log(f"Video file not found: {path}")
+    if sys.platform == "darwin":
+        _log("Select the actual file with ./scripts/hardsub.sh movie or supply its full path.")
+    return False
+
+
 def cmd_probe(args) -> int:
     rc = 0
     for v in args.videos:
+        if not _has_video(v):
+            rc = 1
+            continue
         try:
             info = video.probe(v)
         except Exception as exc:  # noqa: BLE001
@@ -208,6 +221,9 @@ def cmd_extract(args) -> int:
     rc = 0
     results = []
     for v in args.videos:
+        if not _has_video(v):
+            rc = 1
+            continue
         a = area
         if frac:
             info = video.probe(v)
@@ -232,7 +248,7 @@ def cmd_extract(args) -> int:
         _log("")
 
     ok = [r for r in results if r.get("ok")]
-    _log(f"完成 {len(ok)}/{len(results)}")
+    _log(f"完成 {len(ok)}/{len(args.videos)}")
     for r in results:
         if r.get("ok"):
             _log(f"  {r['name']}: {r.get('srt')}")
@@ -257,6 +273,14 @@ def cmd_refine(args) -> int:
     if not args.deep and (args.engines or not args.fill):
         _log("Use --fill for standard refinement. Use --deep for automatic colors and --engines.")
         return 2
+    if not _has_video(args.video):
+        return 1
+    srt = Path(args.srt)
+    for path in (srt, srt.with_suffix(".accuracy.json"), srt.with_suffix(".frames.jsonl"),
+                 srt.with_suffix(".hardsub.json")):
+        if not path.is_file():
+            _log(f"Missing extraction input: {path}. Complete English Accurate extraction first.")
+            return 1
     if sys.platform != "darwin" or not _require_ready(workdir):
         _log("Refine requires the macOS installation with VideoSubFinder. Run setup on the Mac.")
         return 2
@@ -282,6 +306,11 @@ def cmd_refine(args) -> int:
 
 
 def cmd_review(args) -> int:
+    if not _has_video(args.video):
+        return 1
+    if not Path(args.srt).is_file():
+        _log(f"Subtitle file not found: {args.srt}. Check the preceding command before review.")
+        return 1
     workdir = _workdir(args)
     ensure_dirs(workdir)
     y_range = None
@@ -311,6 +340,70 @@ def cmd_review(args) -> int:
     _log(f"  校对后输出: {r['out_srt']}")
     _log("")
     _log("Open PROMPT.md in Codex and verify every subtitle occurrence against its screenshot.")
+    return 0
+
+
+def _choose_movie() -> str | None:
+    """Get a literal POSIX path without shell parsing. Cancellation is a clean exit."""
+    script = """
+        try
+            return POSIX path of (choose file with prompt "Select a movie with burned-in English subtitles")
+        on error number -128
+            return ""
+        end try
+    """
+    result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True)
+    if result.returncode:
+        raise OSError(f"Could not open the macOS file picker. {result.stderr.strip()}")
+    return result.stdout.removesuffix("\n") or None
+
+
+def _run_movie_step(*argv) -> int:
+    """Reuse the same command handlers, options and failure codes as individual runs."""
+    return main([str(arg) for arg in argv])
+
+
+def cmd_movie(args) -> int:
+    workdir = _workdir(args)
+    if sys.platform != "darwin":
+        _log("The movie launcher uses macOS deep refinement.")
+        return 2
+    selected = args.video or _choose_movie()
+    if not selected:
+        _log("Selection cancelled. No extraction started.")
+        return 0
+    movie = Path(selected).expanduser().absolute()
+    if not _has_video(movie):
+        return 1
+    info = video.probe(str(movie))
+    _log(video.format_report(info))
+    if not all(info.size):
+        _log("Could not read the video dimensions. Check that the selected file is a playable movie.")
+        return 1
+    if info.text_subtitles:
+        _log("Text subtitle tracks found. Check the desired language before using OCR.")
+        return 1
+    output = Path.cwd() / "output"
+    draft = output / f"{movie.stem}.srt"
+    pack = Path.cwd() / "review" / f"{movie.stem}.deep"
+    if pack.exists() and (not pack.is_dir() or any(pack.iterdir())):
+        _log(f"Existing review work at {pack}. Use a fresh output directory with the individual commands.")
+        return 1
+    if draft.with_suffix(".visual.srt").exists() or draft.with_suffix(".visual.json").exists():
+        _log(f"Visual output already exists for {movie.stem}. Check the existing results before rerunning.")
+        return 1
+    engines = ["--engines", "paddle,vision,tesseract"] if args.tesseract else []
+    steps = [
+        ("extract", str(movie), "--lang", "en", "--mode", "accurate", "--area-frac", "0 1 0 1", "--out", output),
+        ("refine", "--video", movie, "--srt", draft, "--deep", *engines),
+        ("review", "--video", movie, "--srt", draft.with_suffix(".visual.srt"), "--lang", "en", "--out", pack),
+    ]
+    for step in steps:
+        rc = _run_movie_step(*step, "--workdir", workdir)
+        if rc:
+            _log(f"Stopped at {step[0]} (exit {rc}).")
+            return rc
+    _log(f"Open this prompt in a fresh Codex conversation: {pack / 'PROMPT.md'}")
     return 0
 
 
@@ -459,6 +552,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--force", action="store_true", help="强制重新下载引擎")
     sp.set_defaults(func=cmd_setup)
 
+    sp = sub.add_parser("movie", help="Select a movie on macOS and prepare a blind English review pack")
+    add_workdir(sp)
+    sp.add_argument("video", nargs="?", help="Omit to open the macOS file picker")
+    sp.add_argument("--tesseract", action="store_true", help="Add optional Tesseract to PaddleOCR and Vision")
+    sp.set_defaults(func=cmd_movie)
+
     sp = sub.add_parser("probe", help="探测视频：分辨率/帧率/时长/是否已带字幕轨")
     sp.add_argument("videos", nargs="+")
     sp.set_defaults(func=cmd_probe)
@@ -566,7 +665,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[路径不合规] {exc}", file=sys.stderr)
         return 2
     except (ValueError, OSError) as exc:
-        if args.func not in (cmd_review, cmd_reveal):
+        if args.func not in (cmd_movie, cmd_review, cmd_reveal):
             raise
         print(f"Error: {exc}", file=sys.stderr)
         return 2

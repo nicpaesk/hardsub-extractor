@@ -12,6 +12,7 @@ hardsub <command> [options]
 | Command | Purpose |
 |---|---|
 | `setup` | One-time bootstrap: fetch + patch the OCR engine, create the venv, install deps, write config |
+| `movie` | Select a movie on macOS, probe it and run English Accurate, deep refinement and blind review preparation |
 | `probe` | Inspect a video: resolution, fps, duration, audio/subtitle streams, ASCII-path check |
 | `area` | Measure the burned-in subtitle band (`ymin ymax xmin xmax`) from sampled frames |
 | `extract` | Extract hard subtitles from one or more videos into SRT |
@@ -23,7 +24,7 @@ hardsub <command> [options]
 | `lint` | Structural + language sanity checks on an SRT |
 
 Use `HARDSUB_WORKDIR` to select the environment for the shell wrapper. The
-`setup`, `area`, `extract`, `refine`, `review` and `reveal` commands also accept
+`setup`, `movie`, `area`, `extract`, `refine`, `review` and `reveal` commands also accept
 `--workdir DIR`. Defaults depend on the platform.
 
 * Windows: `C:\hardsub`
@@ -54,6 +55,25 @@ VideoSubFinder. It patches Accurate's CPU dispatch and exhaustive PTS adapter,
 rejects an unknown upstream layout, and verifies a real OCR inference. Missing
 files are repaired on rerun. Apple Silicon setup requires native ARM64 Python.
 See [Apple Silicon guide](APPLE-SILICON.md) for the tested installation and commands.
+
+## `hardsub movie` (macOS)
+
+```bash
+./scripts/hardsub.sh movie [VIDEO] [--tesseract] [--workdir DIR]
+```
+
+Omit VIDEO for a macOS file picker. Cancelling leaves the movie and outputs untouched.
+The wrapper uses the repository's `.hardsub` installation if present, unless you
+specify `--workdir` or `HARDSUB_WORKDIR`. Run `setup --deep` first. The optional
+`--tesseract` flag requires `setup --deep --tesseract`.
+
+Select a movie with burned-in English subtitles. The launcher checks the video
+and stops if a text subtitle stream is present, the picture cannot be read or a
+step fails. It runs `extract --lang en --mode accurate --area-frac "0 1 0 1"`,
+`refine --deep` and `review --lang en` in sequence. Results go under `output/`
+and `review/<movie>.deep/` in the current directory. Follow the printed
+`PROMPT.md` for both review stages. For an existing draft or different crop,
+use the individual commands instead.
 
 ## `hardsub probe`
 

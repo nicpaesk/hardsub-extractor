@@ -3,6 +3,10 @@
 # 用法: ./hardsub.sh <command> [options]
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${1:-}" == movie && -z "${HARDSUB_WORKDIR:-}" && -x "$HERE/../.hardsub/venv/bin/python" ]]; then
+  export HARDSUB_WORKDIR="$(cd "$HERE/../.hardsub" && pwd)"
+fi
 WORKDIR="${HARDSUB_WORKDIR:-$HOME/.hardsub}"
 EXPECT_WORKDIR=0
 for ARG in "$@"; do
@@ -20,5 +24,4 @@ if [ ! -x "$PY" ]; then
   PY="$(command -v python3 || command -v python)"
 fi
 
-HERE="$(cd "$(dirname "$0")" && pwd)"
 exec "$PY" "$HERE/hardsub.py" "$@"

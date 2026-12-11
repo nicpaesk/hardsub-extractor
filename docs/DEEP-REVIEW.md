@@ -15,7 +15,21 @@ The default supplemental readers are PaddleOCR and Apple Vision. For an optional
 
 ## Extract and prepare the pack
 
-Change the movie path. Run the first block in a fresh shell from the repository root.
+For a new extraction on macOS, use the picker from the repository root.
+
+```bash
+./scripts/hardsub.sh movie
+```
+
+Add `--tesseract` for all three installed engines. Choose the source movie in
+the dialog. The launcher stops if it finds text subtitles or a step fails.
+After it finishes, go directly to [review with Codex](#review-with-codex)
+using the printed prompt path.
+
+### Individual commands
+
+For more control, use these separate steps. Replace `/absolute/path/Movie.mkv`
+with the actual movie path. Run each step only after the previous one succeeds.
 
 ```bash
 export HARDSUB_WORKDIR="$PWD/.hardsub"

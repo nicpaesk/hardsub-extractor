@@ -55,7 +55,7 @@ generator and assertions are tracked in `tests/`.
 .hardsub/venv/bin/python -m unittest discover -s tests -v
 ```
 
-**66 tests passed** across the baseline, visual refinement and deep review suites.
+**74 tests passed** across the baseline, visual refinement and deep review suites.
 
 - Every-frame calls including blanks; exact CFR/VFR boundaries and EOF; one-frame
   subtitles; fractional 24000/1001 timing arithmetic without cumulative drift.
@@ -81,6 +81,13 @@ generator and assertions are tracked in `tests/`.
 - Two simultaneous local refinements of different paths named `same.mkv` wrote
   distinct logs. Each log tracked only its own worker and recorded 16/16
   frames. Both drafts matched their respective raw inputs byte for byte.
+
+The macOS movie launcher also completed a four-frame test with all three local
+readers on an MKV filename containing spaces, square brackets and Unicode. It
+created a blind pack with one occurrence. The picker script compiled successfully.
+Unit tests simulate selection and cancellation. The integration test used a
+direct file argument. A missing file, text track or failed step stopped the
+launcher before subsequent workers ran.
 
 Fast and Auto additionally passed **real OCR smoke tests** using their existing
 model selection. Their extraction algorithms and postprocessing remain the

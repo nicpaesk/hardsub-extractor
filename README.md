@@ -21,50 +21,33 @@ export HARDSUB_WORKDIR="$PWD/.hardsub"
 
 Setup downloads the pinned VSE engine and models, installs dependencies and tests real inference. The tested Paddle backend uses ARM64 CPU and FP32. Allow room for the environment, a staged movie copy, a frame audit and review images. In a new shell, set `HARDSUB_WORKDIR` again from the repository root.
 
-## Extract and review a movie
+## Extract and review a movie on macOS
+
+From the repository root, open the Mac file picker and choose a movie with burned-in English dialogue.
 
 ```bash
-export HARDSUB_WORKDIR="$PWD/.hardsub"
-movie="/absolute/path/Movie.mkv"
-name="${movie##*/}"
-base="$PWD/output/${name%.*}"
-pack="$PWD/review/${name%.*}"
-./scripts/hardsub.sh probe "$movie"
+./scripts/hardsub.sh movie
 ```
 
-If the desired English subtitles already exist as a text track, [extract that track directly](docs/APPLE-SILICON.md#extract-a-movie). For burned-in dialogue, continue with OCR.
+For all three readers, install with `setup --lang en --mode accurate --deep --tesseract` once and use this command instead.
 
 ```bash
-./scripts/hardsub.sh extract "$movie" --lang en --mode accurate \
-  --area-frac "0 1 0 1" --out "$PWD/output"
-./scripts/hardsub.sh refine --video "$movie" --srt "$base.srt" --deep
-./scripts/hardsub.sh review --video "$movie" --srt "$base.visual.srt" --lang en --out "$pack"
+./scripts/hardsub.sh movie --tesseract
 ```
 
-The example scans the entire picture to cover unusual subtitle positions. A confirmed subtitle band reduces scene text. Accurate has no default overall time limit. Its watchdog terminates a stalled process group after 900 seconds without log activity.
+The launcher probes your selected movie, runs English Accurate over the full picture, performs deep refinement and prints the path to the blind review prompt. It stops on the first failure or when it finds a text subtitle track. [Inspect or extract an existing text track](docs/APPLE-SILICON.md#extract-a-movie) before considering OCR.
 
-To include Tesseract, add `--tesseract` to setup and `--engines paddle,vision,tesseract` to refine. It can help inspect ambiguous characters. Its readings never change text or trigger a recheck. For the [basic workflow](docs/APPLE-SILICON.md), omit `--deep` from setup, skip refinement and use `"$base.srt"` for review.
+Files go into `output/` and `review/` under your current directory. Use the printed pack path in the review steps below. The launcher uses the local `.hardsub` installation when available. An explicit `--workdir` or `HARDSUB_WORKDIR` takes priority.
 
-**Upgrading an existing run** — Keep the raw SRT and its audit files. Regenerate older visual reports using `refine --force` on the raw SRT. The visual SRT now matches the raw bytes, including any fragmented OCR. The visual report holds color and spacing suggestions. Use an empty review directory for each run.
+For [individual commands](docs/DEEP-REVIEW.md#extract-and-prepare-the-pack), a smaller confirmed subtitle area or an existing extraction, follow the [Mac workflow](docs/APPLE-SILICON.md). Accurate has no default overall time limit. Its watchdog terminates a stalled process group after 900 seconds without log activity.
+
+**Upgrading an existing run** — Keep the raw SRT and its audit files. Regenerate older visual reports using `refine --force` on the raw SRT. The visual SRT matches the raw bytes, including any fragmented OCR. The visual report holds color and spacing suggestions. Use an empty review directory for each run.
 
 ### Finish the review
 
-Give a fresh Codex conversation only the generated `PROMPT.md`. Ask it to complete both stages and the diagnostic checks. Codex records exact visible lines for every occurrence and extra check in `transcription.json`. Then it runs the following command and follows `comparison/COMPARE.md`.
+Give a fresh Codex conversation the `PROMPT.md` path printed at the end of the run. Ask it to complete both stages and the diagnostic checks. Codex records exact visible lines for every occurrence and extra check in `transcription.json`. The prompt includes the exact `reveal` command for that pack.
 
-```bash
-./scripts/hardsub.sh reveal --pack "$pack"
-```
-
-Reveal checks completeness and saves the first readings. Codex must inspect discrepancies against original and neighboring frames before writing a reviewed SRT. Preserve exact wording, capitalization, punctuation and line breaks. Report any uncertainty.
-
-After the verified file exists, run the following and follow the generated `PROOFREAD.md`.
-
-```bash
-verified="$pack/${name%.*}.reviewed.srt"
-./scripts/hardsub.sh lint "$verified" --lang en
-./scripts/hardsub.sh split "$verified" --lang en
-./scripts/hardsub.sh proofread "$verified" --lang en
-```
+Codex must inspect discrepancies against original and neighboring frames before writing a reviewed SRT. Preserve exact wording, capitalization, punctuation and line breaks. Report any uncertainty. See the [complete review procedure](docs/DEEP-REVIEW.md#review-with-codex).
 
 ## How to verify a run
 
