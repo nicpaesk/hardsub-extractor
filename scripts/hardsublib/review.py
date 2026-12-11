@@ -18,7 +18,7 @@ import shutil
 from fractions import Fraction
 from pathlib import Path
 
-from . import frames as frames_mod
+from . import blind, frames as frames_mod
 from .paths import review_dir, engine_dir
 from .srtkit import Entry, parse_srt, split_zh_en
 
@@ -59,8 +59,8 @@ def _read_meta(video: str, srt: str) -> dict | None:
     return None
 
 
-def _prompt_template(prompts_dir: Path, language: str | None = None) -> str | None:
-    p = prompts_dir / ("01-review-en.md" if language == "en" else PROMPT_TEMPLATE_NAME)
+def _prompt_template(prompts_dir: Path) -> str | None:
+    p = prompts_dir / PROMPT_TEMPLATE_NAME
     if p.exists():
         return p.read_text(encoding="utf-8")
     return None
@@ -80,7 +80,22 @@ def _visual_report(video, srt):
             or data.get("video_mtime_ns", stat.st_mtime_ns) != stat.st_mtime_ns
             or data["draft_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()):
         raise ValueError("Visual report does not match the movie and draft. Run refine again.")
+    if data.get("proposal_policy") != "review-only" or data.get("source_sha256") != data["draft_sha256"]:
+        raise ValueError("This visual draft may have filtered out text. Run refine --force on the raw SRT.")
+    if [(e.start_ms, e.end_ms, e.lines) for e in parse_srt(path)] != [
+            (r["start_ms"], r["end_ms"], r["lines"]) for r in data["segments"]]:
+        raise ValueError("Visual evidence does not match the unchanged draft entries")
     return data
+
+
+def _write_table(path, entries, made, language):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
+        writer.writerow(("index", "start", "start_ms", "end_ms", "chinese", "english", "frame", "lines_json"))
+        for i, e in enumerate(entries, 1):
+            z, n = split_zh_en(e.lines, language)
+            writer.writerow((i, _ms(e.start_ms), e.start_ms, e.end_ms, z, n,
+                             made[i-1], json.dumps(e.lines, ensure_ascii=False)))
 
 
 def build(
@@ -113,6 +128,11 @@ def build(
     root = (Path(out_dir) if out_dir else (review_dir(workdir) / pack_name)).resolve()
     fdir = root / "frames"
     sdir = root / "sheets"
+    english = language == "en"
+    if root.is_dir() and ((english and any(root.iterdir())) or (root / "blind-manifest.json").exists()):
+        raise FileExistsError("Use a new empty --out directory to preserve existing review work")
+    if english:
+        source_files = blind.sources(video, srt, visual)
     root.mkdir(parents=True, exist_ok=True)
     for d in (fdir, sdir):
         if d.exists():
@@ -151,25 +171,24 @@ def build(
 
     log(f"  裁剪范围 y={y0}..{y1}（{source}）")
     log(f"  为 {len(entries)} 条字幕抽帧（取条目 {int(at*100)}% 位置）…")
-    times, labels, rows = [], [], []
+    times, labels = [], []
     for i, e in enumerate(entries, 1):
-        t = (e.start_ms + (e.end_ms - e.start_ms) * at) / 1000.0
+        if visual:
+            # SRT rounding can put --at 0 just before the actual PTS on VFR sources.
+            segment = visual["segments"][i-1]
+            start, end = Fraction(segment["start_exact"]), Fraction(segment["end_exact"])
+            t = start + (end - start) * Fraction(str(at))
+        else:
+            t = (e.start_ms + (e.end_ms - e.start_ms) * at) / 1000.0
         times.append(t)
-        flag = ""
-        if visual and visual["segments"][i-1].get("disagreements"):
-            flag = "OCR differences  "
-        elif visual and visual["segments"][i-1].get("clean_ocr", {}).get("disagrees"):
-            flag = "Check cleaned OCR  "
-        labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {flag}{_short(e)}")
-        z, n = split_zh_en(e.lines, language)
-        rows.append((i, _ms(e.start_ms), e.start_ms, e.end_ms, z, n))
+        if english:
+            labels.append(f"E{i:04d}  {_ms(e.start_ms)}")
+        else:
+            labels.append(f"#{i:04d}  {_ms(e.start_ms)}  {_short(e)}")
 
     for i, check in enumerate(checks, 1):
         check["id"] = f"C{i:04d}"
-        reason = "Possible miss" if check["visual_gap"] else "Color exclusion"
-        if check.get("issues"):
-            reason = " / ".join(check["issues"])
-        labels.append(f"{check['id']}  {_ms(check['start_ms'])}  {reason}")
+        labels.append(f"{check['id']}  {_ms(check['start_ms'])}")
         times.append(Fraction(check["time_exact"]))
 
     grab = frames_mod.grab_frames_pts if language == "en" or (meta or {}).get("mode") == "accurate" else frames_mod.grab_frames
@@ -187,14 +206,15 @@ def build(
                 raise RuntimeError(f"Wrong review frame for {check['id']}")
             check["screenshot"] = made[i]
         for i, segment in enumerate(visual["segments"]):
+            if not segment["start_frame"] <= evidence[i]["frame"] < segment["end_frame_exclusive"]:
+                raise RuntimeError(f"Wrong review frame for E{i+1:04d}")
             segment["entry"] = i + 1
             segment["screenshot"] = made[i]
         if "verification" in visual:
             from . import evidence as details
             details.sheets(video, visual, root, sheet_width)
             log(f"  Boundary evidence sheets={len(times)} -> {root / 'evidence'}")
-        (root / "visual.json").write_text(json.dumps(visual, ensure_ascii=False, indent=2), encoding="utf-8")
-        log(f"  Additional visual checks={len(checks)} -> {root / 'visual.json'}")
+        log(f"  Additional visual checks={len(checks)}")
 
     sheets = []
     if made:
@@ -208,17 +228,18 @@ def build(
         )
         log(f"  生成总览图 {len(sheets)} 张 -> {sdir}")
 
-    tsv = root / "entries.tsv"
-    with open(tsv, "w", encoding="utf-8", newline="") as f:
-        writer = csv.writer(f, delimiter="\t", lineterminator="\n")
-        writer.writerow(("index", "start", "start_ms", "end_ms", "chinese", "english", "frame", "lines_json"))
-        for i, ts, s, e, z, n in rows:
-            writer.writerow((i, ts, s, e, z, n, made[i-1], json.dumps(entries[i-1].lines, ensure_ascii=False)))
+    if english:
+        transcription = blind.prepare(root, source_files, entries, checks, prompts_dir, at, (y0, y1), workdir)
+        return dict(ok=True, root=str(root), frames=len(made), sheets=sheets, transcription=transcription,
+                    prompt=str(root / "PROMPT.md"), entries=len(entries), checks=len(checks),
+                    out_srt=str(root / f"{name}.reviewed.srt"))
 
+    tsv = root / "entries.tsv"
+    _write_table(tsv, entries, made, language)
     shutil.copyfile(srt, root / "original.srt")
 
     prompt_path = root / "PROMPT.md"
-    tpl = _prompt_template(prompts_dir, language) if prompts_dir else None
+    tpl = _prompt_template(prompts_dir) if prompts_dir else None
     if tpl:
         text = tpl
         repl = {
@@ -235,47 +256,6 @@ def build(
         }
         for k, v in repl.items():
             text = text.replace(k, v)
-        if visual:
-            text += f"""
-
-## Required visual cross-checks
-
-Read `visual.json` in this pack. Verify every draft entry and **all
-{len(checks)} additional C-numbered checks** on the contact sheets. Record every
-check ID and its disposition in your report, including rejected scene text.
-Each check has a source screenshot, frame range and half-open times. A color
-exclusion can hide a real subtitle or a second line. A visual gap means that
-the visual search or pixel check found a candidate without text. Inspect the original
-pixels and the adjacent frames at each suspected boundary before restoring
-anything. Preserve genuine one-frame cues. Reconcile overlaps with existing
-entries and keep exact display times. Report any unresolved boundaries.
-
-Compare each segment with its spacing votes and any cleaned OCR disagreement.
-The image is authoritative. Never copy a vote, an excluded reading or a cleaned
-reading without visible evidence. VideoSubFinder times are approximate search
-hints only. Use source frame PTS for timing. No checks are needed for frames
-outside these entries and candidates unless resolving an ambiguity.
-"""
-            if "verification" in visual:
-                text += """
-
-## Independent checks and OCR evidence
-
-For each numbered entry and each C-numbered check, inspect its corresponding
-`evidence_sheet` in the evidence directory. E numbers match the SRT entries.
-The first and last cells for the cue are inclusive. Compare them with the
-preceding and following frames. The frame labels are zero-based and show
-presentation time in milliseconds. Use the first changed or absent frame's
-time as the exclusive end. Empty panels indicate the movie boundary or
-too few stable frames for a median. No additional frame-by-frame viewing is required.
-
-Read the issues, readings and disagreements in visual.json. A pixel alert
-can indicate an omitted line, a false split, a timing offset or moving scenery.
-Check the source before deciding. Never treat engine votes, median composites
-or processed variants as proof. Verify individual punctuation and line breaks
-on the original frame, including cases where multiple engines agree. Document
-every decision and unresolved issue. Never guess or rewrite dialogue.
-"""
         prompt_path.write_text(text, encoding="utf-8")
         log(f"  已生成提示词 -> {prompt_path}")
     else:

@@ -55,6 +55,9 @@ def _require_ready(workdir: Path) -> bool:
 
 def cmd_setup(args) -> int:
     workdir = _workdir(args)
+    if args.tesseract and not args.deep:
+        _log("Use setup --deep --tesseract for the optional third reader.")
+        return 2
     if args.deep and sys.platform != "darwin":
         _log("Deep refinement requires macOS.")
         return 2
@@ -119,7 +122,7 @@ def cmd_setup(args) -> int:
 
     if args.deep:
         from hardsublib.readers import install
-        install(py, workdir, args.pip_index, args.skip_deps)
+        install(py, workdir, args.pip_index, args.skip_deps, tesseract=args.tesseract)
     _log("[4/4] 写入配置并自检…")
     engine.write_config(workdir, language=args.lang, mode=args.mode, log=_log)
     if not py.exists():
@@ -265,7 +268,9 @@ def cmd_refine(args) -> int:
                 srt=os.path.abspath(args.srt), fills=args.fill or [], outline=args.outline,
                 deep=args.deep, engines=names,
                 tolerance=args.tolerance, clean_ocr=args.clean_ocr, force=args.force)
-    log_path = workdir / f"refine-{Path(args.srt).stem}.log"
+    # Concurrent jobs can have the same basename. The stall watchdog reads
+    # this log, so each process must observe only its own worker's progress.
+    log_path = workdir / f"refine-{Path(args.srt).stem}-{os.getpid()}.log"
     _log(f"[refine] no-progress watchdog={args.stall_timeout}s log={log_path}")
     command = [str(venv_python(workdir)), "-m", "hardsublib.visual", json.dumps(opts)]
     rc, tail = extract_mod.run_watched(workdir, command, workdir, log_path, 0,
@@ -298,11 +303,22 @@ def cmd_review(args) -> int:
     _log(f"  条目数    : {r['entries']}")
     _log(f"  画面帧    : {r['frames']} 个 -> {os.path.join(r['root'], 'frames')}")
     _log(f"  总览图    : {len(r['sheets'])} 张 -> {os.path.join(r['root'], 'sheets')}")
-    _log(f"  对照表    : {r['tsv']}")
+    if "transcription" in r:
+        _log(f"  Blind transcription (entries={r['entries']} checks={r['checks']}) -> {r['transcription']}")
+    else:
+        _log(f"  对照表    : {r['tsv']}")
     _log(f"  提示词    : {r['prompt']}")
     _log(f"  校对后输出: {r['out_srt']}")
     _log("")
     _log("Open PROMPT.md in Codex and verify every subtitle occurrence against its screenshot.")
+    return 0
+
+
+def cmd_reveal(args) -> int:
+    from hardsublib import blind
+    result = blind.reveal(args.pack, PROMPTS_DIR)
+    _log(f"Compared {result['total']} blind readings. Reinspect {result['recheck']} flagged items.")
+    _log(f"Continue the visual review with {result['prompt']}")
     return 0
 
 
@@ -433,7 +449,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_workdir(sp)
     sp.add_argument("--python", help="用于创建虚拟环境的解释器（需 3.12+）")
     sp.add_argument("--skip-deps", action="store_true", help="只下载与打补丁，不装依赖")
-    sp.add_argument("--deep", action="store_true", help="Install additional local macOS OCR engines")
+    sp.add_argument("--deep", action="store_true", help="Install Apple Vision for deep refinement")
+    sp.add_argument("--tesseract", action="store_true", help="Also install optional Tesseract with --deep")
     sp.add_argument("--engine-version", default=engine.DEFAULT_REF, help="引擎分支/标签/提交")
     sp.add_argument("--pip-index", default=os.environ.get("HARDSUB_PIP_INDEX"),
                     help="pip 镜像源，例如 https://pypi.tuna.tsinghua.edu.cn/simple")
@@ -476,7 +493,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--video", required=True)
     sp.add_argument("--srt", required=True, help="Original Accurate SRT with its audit files")
     sp.add_argument("--deep", action="store_true", help="Automatic styles, pixel audit and parallel OCR")
-    sp.add_argument("--engines", help="Deep OCR list (default paddle,vision,tesseract)")
+    sp.add_argument("--engines", help="Deep OCR list (default paddle,vision). Add ,tesseract for advisory readings")
     sp.add_argument("--fill", action="append", type=color,
                     help="Subtitle color as RRGGBB, R,G,B or quoted VSF RGB. Repeat for more colors.")
     sp.add_argument("--outline", type=color, help="Optional shared outline color in the same format")
@@ -501,6 +518,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--pad", type=int, default=6, help="字幕带上方额外保留的像素")
     sp.add_argument("--y", help='只截取纵向范围，例如 "400,544"（默认画面底部 1/3）')
     sp.set_defaults(func=cmd_review)
+
+    sp = sub.add_parser("reveal", help="Compare completed English blind transcriptions with OCR")
+    add_workdir(sp)
+    sp.add_argument("--pack", required=True, help="English review directory containing transcription.json")
+    sp.set_defaults(func=cmd_reveal)
 
     sp = sub.add_parser("split", help="把中英双语 SRT 拆成 zh/en 两套 SRT")
     sp.add_argument("--lang", choices=["en", "ch"], default=None)
@@ -542,6 +564,11 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except PathPolicyError as exc:
         print(f"[路径不合规] {exc}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        if args.func not in (cmd_review, cmd_reveal):
+            raise
+        print(f"Error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("\n已中断", file=sys.stderr)

@@ -50,3 +50,8 @@ review-pack/sheets/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Local blind transcriptions and disclosed OCR evidence
+blind-manifest.json
+transcription.json
+comparison/
